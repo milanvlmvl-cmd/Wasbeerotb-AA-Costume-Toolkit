@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aacm"
+description = "ArcheAge costume maker: builds costume files for the 1.2 and AAClassic clients"
+requires-python = ">=3.11"
+dynamic = ["version"]
+dependencies = ["numpy>=2", "pillow>=11"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+aacm = "aacm.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "aacm.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
