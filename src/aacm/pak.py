@@ -20,8 +20,28 @@ class PakToolError(RuntimeError):
 
 
 def paktool_path() -> Path:
-    """The paktool binary: $AACM_PAKTOOL, or the build inside this repository."""
-    return Path(os.environ.get("AACM_PAKTOOL", DEFAULT_PAKTOOL))
+    """The paktool binary: $AACM_PAKTOOL -> aacm.local.json -> repo build -> PATH."""
+    env_val = os.environ.get("AACM_PAKTOOL")
+    if env_val:
+        return Path(env_val)
+    try:
+        from aacm import config
+        cfg_pt = config.paktool()
+        if cfg_pt is not None:
+            return cfg_pt
+    except Exception:
+        pass
+    if os.name == "nt":
+        win_default = DEFAULT_PAKTOOL.with_suffix(".exe")
+        if win_default.is_file():
+            return win_default
+    if DEFAULT_PAKTOOL.is_file():
+        return DEFAULT_PAKTOOL
+    import shutil
+    found = shutil.which("paktool")
+    if found:
+        return Path(found)
+    return DEFAULT_PAKTOOL.with_suffix(".exe") if os.name == "nt" else DEFAULT_PAKTOOL
 
 
 @dataclass(frozen=True)

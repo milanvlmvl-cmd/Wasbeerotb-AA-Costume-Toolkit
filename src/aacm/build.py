@@ -51,39 +51,14 @@ def encode_tangents(normal: np.ndarray, tangent4: np.ndarray) -> np.ndarray:
     return out
 
 
-def build_chr(mesh: ExportMesh, donor: CostumeChr, base: CompiledBones | None = None,
-              material_ids: list[int] | None = None) -> tuple[CostumeChr, dict]:
-    """Patches `donor` (modified in place and returned) with `mesh`. Returns (chr, report).
-
-    `material_ids[slot]` is the .mtl submaterial index of Blender material slot `slot` (default: same index).
-    Bones the mesh weights to but the donor lacks are added from `base`; without `base` that is an error.
-    """
-    problems = mesh.check()
-    if problems:
-        raise BuildError("; ".join(problems))
-    if donor.bones is None:
-        raise BuildError("the donor must be a LOD0 .chr with a bone list")
-    if donor.check():
-        raise BuildError(f"the donor breaks the file rules: {donor.check()}")
+def _write_mesh_chunks(
+    mesh: ExportMesh,
+    donor: CostumeChr,
+    bone_ids: np.ndarray,
+    material_ids: list[int] | None,
+) -> tuple[int, int, int, int]:
+    """Write skin vertices, Ext2IntMap, IntFaces, render streams, subsets, mesh header and bone mapping."""
     V, R, F = len(mesh.positions), len(mesh.rv_vertex), len(mesh.triangles)
-    if V > 65535 or R > 65535:
-        raise BuildError(f"{max(V, R)} vertices; the 16-bit limit is 65,535")
-
-    # Bones: every weighted bone must exist by name in the donor (adding it from the base skeleton if needed).
-    used = sorted({mesh.bone_names[int(b)] for b, w in zip(mesh.weight_bones.ravel(), mesh.weights.ravel()) if w > 0})
-    missing = [n for n in used if n not in donor.bones.names]
-    added: list[str] = []
-    remap = np.arange(len(donor.bones.names))
-    if missing:
-        if base is None:
-            raise BuildError(f"bones not in the donor and no base skeleton given: {missing}")
-        unknown = [n for n in missing if n not in base.names]
-        if unknown:
-            raise BuildError(f"bones not in the base skeleton: {unknown}")
-        added, remap = add_bones(donor, base, missing)
-    index_of = {n: i for i, n in enumerate(donor.bones.names)}
-    to_donor = np.array([index_of.get(n, 0) for n in mesh.bone_names], np.int64)
-    bone_ids = np.where(mesh.weights > 0, to_donor[mesh.weight_bones], 0)
 
     # Skin data
     sv = np.zeros(V, SKIN_VERTEX_DTYPE)
@@ -97,7 +72,8 @@ def build_chr(mesh: ExportMesh, donor: CostumeChr, base: CompiledBones | None = 
 
     # Render streams
     pos_r = (mesh.positions[mesh.rv_vertex] * SKIN_FRAME).astype(np.float32)
-    normal = mesh.rv_normal / np.linalg.norm(mesh.rv_normal, axis=1, keepdims=True)
+    nlen = np.linalg.norm(mesh.rv_normal, axis=1, keepdims=True)
+    normal = np.where(nlen > 1e-12, mesh.rv_normal / np.where(nlen > 1e-12, nlen, 1.0), [0.0, 0.0, 1.0])
     data = {
         STREAM_POSITIONS: pos_r,
         STREAM_NORMALS: (normal * SKIN_FRAME).astype(np.float32),
@@ -147,6 +123,95 @@ def build_chr(mesh: ExportMesh, donor: CostumeChr, base: CompiledBones | None = 
     problems = donor.check()
     if problems:
         raise BuildError(f"built file breaks the rules: {problems}")
-    report = {"welded_vertices": V, "render_vertices": R, "triangles": F, "subsets": len(subs),
+    return V, R, F, len(subs)
+
+
+def set_mtl_name(chr_obj: CostumeChr, mtl_name: str) -> int:
+    """Rewrite the root MtlName (v0x800, MTL_NAME_MULTI flag 0x01) chunk so CryEngine loads `<mtl_name>.mtl`.
+
+    Returns the number of root MtlName chunks updated.
+    """
+    encoded = mtl_name.encode("utf-8")
+    if len(encoded) >= 128:
+        raise BuildError(f"MtlName {mtl_name!r} exceeds 127 bytes")
+    padded = encoded.ljust(128, b"\x00")
+    updated = 0
+    for ch in chr_obj.cf.by_type("MtlName"):
+        if ch.version == 0x800 and len(ch.body) >= 136:
+            flags = int.from_bytes(ch.body[:4], "little")
+            if flags & 0x01:  # MTL_NAME_MULTI (root material referencing the .mtl file)
+                ch.body = ch.body[:8] + padded + ch.body[136:]
+                updated += 1
+    return updated
+
+
+def build_chr(mesh: ExportMesh, donor: CostumeChr, base: CompiledBones | None = None,
+              material_ids: list[int] | None = None, mtl_name: str | None = None) -> tuple[CostumeChr, dict]:
+    """Patches `donor` (modified in place and returned) with `mesh`. Returns (chr, report).
+
+    `material_ids[slot]` is the .mtl submaterial index of Blender material slot `slot` (default: same index).
+    Bones the mesh weights to but the donor lacks are added from `base`; without `base` that is an error.
+    """
+    problems = mesh.check()
+    if problems:
+        raise BuildError("; ".join(problems))
+    if donor.bones is None:
+        raise BuildError("the donor must be a LOD0 .chr with a bone list")
+    if donor.check():
+        raise BuildError(f"the donor breaks the file rules: {donor.check()}")
+    V, R = len(mesh.positions), len(mesh.rv_vertex)
+    if V > 65535 or R > 65535:
+        raise BuildError(f"{max(V, R)} vertices; the 16-bit limit is 65,535")
+
+    # Bones: every weighted bone must exist by name in the donor (adding it from the base skeleton if needed).
+    used = sorted({mesh.bone_names[int(b)] for b, w in zip(mesh.weight_bones.ravel(), mesh.weights.ravel()) if w > 0})
+    missing = [n for n in used if n not in donor.bones.names]
+    added: list[str] = []
+    remap = np.arange(len(donor.bones.names))
+    if missing:
+        if base is None:
+            raise BuildError(f"bones not in the donor and no base skeleton given: {missing}")
+        unknown = [n for n in missing if n not in base.names]
+        if unknown:
+            raise BuildError(f"bones not in the base skeleton: {unknown}")
+        added, remap = add_bones(donor, base, missing)
+    index_of = {n: i for i, n in enumerate(donor.bones.names)}
+    to_donor = np.array([index_of.get(n, 0) for n in mesh.bone_names], np.int64)
+    bone_ids = np.where(mesh.weights > 0, to_donor[mesh.weight_bones], 0)
+
+    V, R, F, n_subs = _write_mesh_chunks(mesh, donor, bone_ids, material_ids)
+    if mtl_name:
+        set_mtl_name(donor, mtl_name)
+    report = {"welded_vertices": V, "render_vertices": R, "triangles": F, "subsets": n_subs,
               "bones_added": added, "bones_used": len(used), "bone_remap_changed": bool((remap != np.arange(len(remap))).any())}
     return donor, report
+
+
+def build_lod_chr(mesh: ExportMesh, donor_lod: CostumeChr, lod0_bone_names: list[str],
+                  material_ids: list[int] | None = None, mtl_name: str | None = None) -> tuple[CostumeChr, dict]:
+    """Patches a LOD1/LOD2 donor (no CompiledBones chunk, decision D5) using LOD0's bone list."""
+    problems = mesh.check()
+    if problems:
+        raise BuildError("; ".join(problems))
+    if donor_lod.bones is not None:
+        raise BuildError("LOD donor must not carry a CompiledBones chunk (decision D5)")
+    if donor_lod.check():
+        raise BuildError(f"the LOD donor breaks the file rules: {donor_lod.check()}")
+    V, R = len(mesh.positions), len(mesh.rv_vertex)
+    if V > 65535 or R > 65535:
+        raise BuildError(f"{max(V, R)} vertices; the 16-bit limit is 65,535")
+
+    used = sorted({mesh.bone_names[int(b)] for b, w in zip(mesh.weight_bones.ravel(), mesh.weights.ravel()) if w > 0})
+    index_of = {n: i for i, n in enumerate(lod0_bone_names)}
+    missing = [n for n in used if n not in index_of]
+    if missing:
+        raise BuildError(f"LOD mesh references bones not in LOD0's skeleton: {missing}")
+    to_lod0 = np.array([index_of.get(n, 0) for n in mesh.bone_names], np.int64)
+    bone_ids = np.where(mesh.weights > 0, to_lod0[mesh.weight_bones], 0)
+
+    V, R, F, n_subs = _write_mesh_chunks(mesh, donor_lod, bone_ids, material_ids)
+    if mtl_name:
+        set_mtl_name(donor_lod, mtl_name)
+    report = {"welded_vertices": V, "render_vertices": R, "triangles": F, "subsets": n_subs,
+              "bones_used": len(used)}
+    return donor_lod, report

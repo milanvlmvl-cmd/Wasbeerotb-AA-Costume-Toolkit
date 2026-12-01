@@ -1,12 +1,22 @@
+# Python environments & caches
 .venv/
 __pycache__/
+*.py[cod]
 *.egg-info/
 .pytest_cache/
 build/
 dist/
-# Game data and build output stay out of git
+
+# C# build outputs
+tools/paktool/bin/
+tools/paktool/obj/
+
+# Game data, backups, journals, and build output stay out of git
 refs/
 out/
 *.pak
 game_pak*
+*.bak
+*.aacm-bak
+*.aacm-journal/
 aacm.local.json

@@ -1,0 +1,13 @@
+{
+  "paks": {
+    "1.2": "/path/to/ArcheAge 1.2/game_pak",
+    "aac35": "/path/to/read-only-copy/aaclassic/game_pak"
+  },
+  "refs_dir": "./refs",
+  "db_paths": [
+    "/path/to/ArcheAge 1.2/game/db/compact.sqlite3",
+    "/path/to/AAEmu.Game/Data/compact.sqlite3"
+  ],
+  "icons_dir": "",
+  "paktool": ""
+}

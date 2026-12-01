@@ -1,0 +1,294 @@
+"""P5.13 Material-ID paint helper & high-poly -> low-poly tangent-space normal bake."""
+
+from __future__ import annotations
+
+import tempfile
+from pathlib import Path
+
+import bpy
+import numpy as np
+from bpy.props import FloatProperty, IntProperty, StringProperty
+
+from . import material_ops, scene_ops, sync, variant_ops
+
+REGION_PALETTE_COLORS: dict[str, tuple[float, float, float]] = {
+    "cloth": (0.20, 0.45, 0.85),
+    "leather": (0.55, 0.30, 0.15),
+    "metal": (0.85, 0.85, 0.90),
+    "gold_trim": (0.95, 0.78, 0.20),
+    "skin_flat": (0.50, 0.50, 0.50),
+}
+
+PALETTE_NAME = "AA Material Regions"
+
+
+def _textures_dir(scene) -> Path:
+    cj = scene.aacm.costume_json
+    if cj:
+        d = Path(cj).resolve().parent / "textures"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+    return Path(tempfile.gettempdir())
+
+
+def _create_or_replace_image(
+    name: str,
+    width: int,
+    height: int,
+    *,
+    alpha: bool = True,
+    colorspace: str | None = None,
+) -> bpy.types.Image:
+    existing = bpy.data.images.get(name)
+    if existing is not None:
+        bpy.data.images.remove(existing, do_unlink=True)
+    img = bpy.data.images.new(name, width=width, height=height, alpha=alpha)
+    if colorspace:
+        img.colorspace_settings.name = colorspace
+    return img
+
+
+def _ensure_region_palette(context) -> bpy.types.Palette:
+    pal = bpy.data.palettes.get(PALETTE_NAME)
+    if pal is None:
+        pal = bpy.data.palettes.new(PALETTE_NAME)
+    pal.colors.clear()
+    for rgb in REGION_PALETTE_COLORS.values():
+        swatch = pal.colors.new()
+        swatch.color = rgb
+    try:
+        if context and getattr(context, "tool_settings", None) and context.tool_settings.image_paint:
+            context.tool_settings.image_paint.palette = pal
+    except Exception:
+        pass
+    return pal
+
+
+class AACM_OT_create_material_id_map(bpy.types.Operator):
+    bl_idname = "aacm.create_material_id_map"
+    bl_label = "Paint Material Regions"
+    bl_description = "Create a Material-ID paint texture and populate the AA Material Regions palette"
+
+    width: IntProperty(name="Width", default=2048, min=64, max=8192)
+    height: IntProperty(name="Height", default=1024, min=64, max=8192)
+
+    def execute(self, context):
+        scene = context.scene
+        g = scene.aacm.active_gender or "f"
+        img_name = f"material_id_{g}.png"
+        out_path = _textures_dir(scene) / img_name
+
+        img = _create_or_replace_image(img_name, self.width, self.height, alpha=True)
+        r, gr, b = REGION_PALETTE_COLORS["cloth"]
+        pixels = np.empty((self.width * self.height, 4), dtype=np.float32)
+        pixels[:, 0] = r
+        pixels[:, 1] = gr
+        pixels[:, 2] = b
+        pixels[:, 3] = 1.0
+        img.pixels.foreach_set(pixels.ravel())
+        img.filepath_raw = str(out_path)
+        img.file_format = "PNG"
+        img.save()
+
+        _ensure_region_palette(context)
+
+        with sync.suppress_sync():
+            scene.aacm.last_status = f"Created material ID map ({self.width}x{self.height})"
+        self.report({"INFO"}, f"Created {out_path} ({self.width}x{self.height})")
+        return {"FINISHED"}
+
+
+class AACM_OT_bake_highpoly_normal(bpy.types.Operator):
+    bl_idname = "aacm.bake_highpoly_normal"
+    bl_label = "Bake High-Poly -> _ddn"
+    bl_description = "Bake tangent-space normal map from a high-poly mesh onto the active costume mesh"
+
+    highpoly_name: StringProperty(name="High-Poly Mesh", default="")
+    cage_extrusion: FloatProperty(name="Cage Extrusion", default=0.02, min=0.0, max=0.5)
+    width: IntProperty(name="Width", default=2048, min=64, max=8192)
+    height: IntProperty(name="Height", default=1024, min=64, max=8192)
+
+    def execute(self, context):
+        scene = context.scene
+        target = scene_ops.find_scene_costume_mesh()
+        if target is None or target.type != "MESH":
+            self.report({"ERROR"}, "No active costume mesh found in scene")
+            return {"CANCELLED"}
+
+        highpoly = None
+        if self.highpoly_name:
+            cand = bpy.data.objects.get(self.highpoly_name)
+            if cand is not None and cand.type == "MESH" and cand != target:
+                highpoly = cand
+        else:
+            for obj in context.selected_objects:
+                if obj.type == "MESH" and obj != target and not obj.get("aacm_nude_ref"):
+                    highpoly = obj
+                    break
+
+        if highpoly is None:
+            self.report({"ERROR"}, "Select a high-poly mesh (or specify highpoly_name) to bake from")
+            return {"CANCELLED"}
+
+        if not target.data.uv_layers:
+            self.report({"ERROR"}, f"Target costume mesh '{target.name}' has no UV map")
+            return {"CANCELLED"}
+
+        g = scene.aacm.active_gender or "f"
+        gp = material_ops.active_gender_props(scene)
+        img_name = f"baked_{g}_ddn.png"
+        out_path = _textures_dir(scene) / img_name
+
+        img = _create_or_replace_image(
+            img_name,
+            self.width,
+            self.height,
+            alpha=False,
+            colorspace="Non-Color",
+        )
+        # Initialize with neutral tangent-space normal (0.5, 0.5, 1.0)
+        neutral = np.empty((self.width * self.height, 4), dtype=np.float32)
+        neutral[:, 0] = 0.5
+        neutral[:, 1] = 0.5
+        neutral[:, 2] = 1.0
+        neutral[:, 3] = 1.0
+        img.pixels.foreach_set(neutral.ravel())
+
+        # Save previous state to restore cleanly in finally
+        prev_engine = scene.render.engine
+        prev_device = scene.cycles.device if hasattr(scene, "cycles") else None
+        prev_samples = scene.cycles.samples if hasattr(scene, "cycles") else None
+        prev_active = context.view_layer.objects.active
+        prev_selected = [o for o in context.view_layer.objects if o.select_get()]
+        prev_mode = prev_active.mode if prev_active is not None else None
+
+        temp_mat = None
+        temp_nodes: list[tuple[bpy.types.Material, bpy.types.Node, bpy.types.Node | None]] = []
+
+        try:
+            # Ensure target has at least one material
+            mats = [m for m in target.data.materials if m is not None]
+            if not mats:
+                temp_mat = bpy.data.materials.new("AACM_TempBakeMat")
+                if hasattr(temp_mat, "use_nodes") and not temp_mat.use_nodes:
+                    temp_mat.use_nodes = True
+                target.data.materials.append(temp_mat)
+                mats = [temp_mat]
+
+            # Attach temporary active ShaderNodeTexImage referencing baked image on every target material
+            seen_mats: set[int] = set()
+            for mat in mats:
+                if id(mat) in seen_mats:
+                    continue
+                seen_mats.add(id(mat))
+                if hasattr(mat, "use_nodes") and not mat.use_nodes:
+                    mat.use_nodes = True
+                nt = mat.node_tree
+                prev_active_node = nt.nodes.active
+                tex_node = nt.nodes.new("ShaderNodeTexImage")
+                tex_node.name = "AACM_TempBakeTarget"
+                tex_node.image = img
+                nt.nodes.active = tex_node
+                temp_nodes.append((mat, tex_node, prev_active_node))
+
+            # Switch to OBJECT mode if needed
+            if prev_active is not None and prev_active.mode != "OBJECT":
+                bpy.ops.object.mode_set(mode="OBJECT")
+
+            # Configure Cycles CPU 1-sample bake
+            scene.render.engine = "CYCLES"
+            scene.cycles.device = "CPU"
+            scene.cycles.samples = 1
+
+            # Select high-poly + make target active
+            for obj in context.view_layer.objects:
+                obj.select_set(False)
+            highpoly.select_set(True)
+            target.select_set(True)
+            context.view_layer.objects.active = target
+
+            bpy.ops.object.bake(
+                type="NORMAL",
+                use_selected_to_active=True,
+                cage_extrusion=self.cage_extrusion,
+                normal_space="TANGENT",
+                normal_r="POS_X",
+                normal_g="POS_Y",
+                normal_b="POS_Z",
+            )
+
+            img.filepath_raw = str(out_path)
+            img.file_format = "PNG"
+            img.save()
+
+            with sync.suppress_sync():
+                gp.ddn_bake_path = variant_ops.make_relative_to_project(scene, out_path)
+                gp.ddn_bake_enabled = True
+                scene.aacm.last_status = f"Baked high-poly normal -> {out_path.name}"
+
+            if scene.aacm.costume_json:
+                sync.save_to_json(scene)
+
+            self.report({"INFO"}, f"Baked normal map -> {out_path} ({self.width}x{self.height})")
+            return {"FINISHED"}
+        except Exception as exc:
+            self.report({"ERROR"}, f"Normal bake failed: {exc}")
+            return {"CANCELLED"}
+        finally:
+            # Remove temporary bake image nodes and restore active nodes
+            for mat, tex_node, prev_node in temp_nodes:
+                try:
+                    nt = mat.node_tree
+                    if nt is not None:
+                        if tex_node.name in nt.nodes:
+                            nt.nodes.remove(tex_node)
+                        if prev_node is not None and prev_node.name in nt.nodes:
+                            nt.nodes.active = prev_node
+                except Exception:
+                    pass
+
+            if temp_mat is not None:
+                try:
+                    for idx in range(len(target.data.materials) - 1, -1, -1):
+                        if target.data.materials[idx] == temp_mat:
+                            target.data.materials.pop(index=idx)
+                    if temp_mat.users == 0:
+                        bpy.data.materials.remove(temp_mat)
+                except Exception:
+                    pass
+
+            # Restore render engine and Cycles settings
+            try:
+                scene.render.engine = prev_engine
+            except Exception:
+                pass
+            if prev_device is not None and hasattr(scene, "cycles"):
+                try:
+                    scene.cycles.device = prev_device
+                except Exception:
+                    pass
+            if prev_samples is not None and hasattr(scene, "cycles"):
+                try:
+                    scene.cycles.samples = prev_samples
+                except Exception:
+                    pass
+
+            # Restore selection & active object
+            try:
+                for obj in context.view_layer.objects:
+                    obj.select_set(False)
+                for obj in prev_selected:
+                    if obj.name in bpy.data.objects and obj.name in context.view_layer.objects:
+                        obj.select_set(True)
+                if prev_active is not None and prev_active.name in bpy.data.objects:
+                    context.view_layer.objects.active = prev_active
+                    if prev_mode and prev_mode != "OBJECT":
+                        bpy.ops.object.mode_set(mode=prev_mode)
+            except Exception:
+                pass
+
+
+CLASSES = (
+    AACM_OT_create_material_id_map,
+    AACM_OT_bake_highpoly_normal,
+)
