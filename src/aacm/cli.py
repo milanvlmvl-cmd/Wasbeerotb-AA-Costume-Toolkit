@@ -128,6 +128,10 @@ def build_parser() -> argparse.ArgumentParser:
     # --- next-id ---
     ni = sub.add_parser("next-id", help="return the next unused custom item ID (>= 9,000,000)")
     ni.add_argument("--db", type=Path, help="compact.sqlite3 path (default: 1.2 client DB)")
+    ni.add_argument(
+        "--projects", type=Path, action="append", default=None,
+        help="folder of costume projects whose IDs count as taken (repeatable; default: ~/AA_Costumes and the repo out/)",
+    )
     ni.add_argument("--json", action="store_true", dest="as_json", help="emit JSON summary")
 
     # --- donors ---
@@ -616,6 +620,22 @@ def cmd_next_id(args: argparse.Namespace) -> int:
                     max_id = max(max_id, int(row[0]))
         finally:
             con.close()
+    # Projects that are not installed yet still own their IDs; without this, every project created
+    # before the first install got the same block and installs overwrote each other's DB rows.
+    default_roots = [Path.home() / "AA_Costumes", Path(__file__).resolve().parents[2] / "out"]
+    for root in args.projects or default_roots:
+        for cj in sorted(Path(root).expanduser().glob("*/costume.json")):
+            try:
+                ids = json.loads(cj.read_text(encoding="utf-8")).get("ids", {})
+            except (OSError, ValueError):
+                continue
+            used = [int(v) for v in ids.values() if isinstance(v, int)]
+            start = ids.get("item_asset_id_start")
+            if isinstance(start, int):
+                used.append(start + 11)  # up to 12 variant assets follow the start id
+            for v in used:
+                if v >= MIN_CUSTOM_ID:
+                    max_id = max(max_id, v)
     # Reserve a clean block of 16 IDs (up to 12 variants + 2 icons)
     next_block = ((max_id - MIN_CUSTOM_ID) // 16 + 1) * 16 + MIN_CUSTOM_ID if max_id > MIN_CUSTOM_ID else MIN_CUSTOM_ID + 1
     out = {

@@ -74,6 +74,12 @@ def _on_preset_changed(self, context):
         with sync.suppress_sync():
             self.base, self.diffuse_amount, self.gamma, self.cavity, self.tint, self.reflection, self.spec_shininess = vals
     _on_prop_changed(self, context)
+    if context and getattr(context, "scene", None) and not sync.is_syncing():
+        from . import live_preview
+        live_preview.schedule_live_preview(context.scene, delay=0.2)
+    if context and getattr(context, "scene", None):
+        from . import live_preview
+        live_preview.schedule_live_preview(context.scene)
 
 
 def _on_shader_changed(self, context):
@@ -85,6 +91,9 @@ def _on_shader_changed(self, context):
             self.split_gloss = False
             self.use_glossz = False
     _on_prop_changed(self, context)
+    if context and getattr(context, "scene", None) and not sync.is_syncing():
+        from . import live_preview
+        live_preview.schedule_live_preview(context.scene, delay=0.2)
 
 
 def _on_heel_changed(self, context):
@@ -132,6 +141,9 @@ def _on_diffuse_changed(self, context):
                     if not slot.is_skin:
                         slot.alpha_test = 0.5 if has_cutout else 0.0
     _on_prop_changed(self, context)
+    if context and getattr(context, "scene", None) and not sync.is_syncing():
+        from . import live_preview
+        live_preview.schedule_live_preview(context.scene, delay=0.2)
 
 
 class AACMVariantItem(bpy.types.PropertyGroup):
@@ -251,6 +263,25 @@ class AACMRopeBoneItem(bpy.types.PropertyGroup):
     in_donor: BoolProperty(name="In Donor", default=False)
 
 
+def _on_part_visible(self, context):
+    from . import parts_ops
+    parts_ops.on_part_visible_changed(self, context)
+
+
+def _on_active_part_index(self, context):
+    from . import parts_ops
+    parts_ops.on_active_part_index_changed(self, context)
+
+
+class AACMMeshPartItem(bpy.types.PropertyGroup):
+    part_id: IntProperty(name="Part ID", default=0)
+    label: StringProperty(name="Part", default="")
+    mat_name: StringProperty(name="Material", default="")
+    poly_count: IntProperty(name="Triangles", default=0)
+    is_skin: BoolProperty(name="Skin Part", default=False)
+    visible: BoolProperty(name="Keep / Visible", default=True, update=_on_part_visible)
+
+
 class AACMDonorItem(bpy.types.PropertyGroup):
     code: StringProperty(name="Costume Code")
     display_name: StringProperty(name="Display Name", default="")
@@ -363,8 +394,48 @@ class AACMSceneProps(bpy.types.PropertyGroup):
     # Browseable AAClassic donor catalog
     donors: CollectionProperty(type=AACMDonorItem)
     active_donor_index: IntProperty(name="Selected Donor", default=0)
-    donor_search: StringProperty(name="Search Donors", default="", description="Filter donor costumes by name")
+    donor_search: StringProperty(
+        name="Search Costumes",
+        default="",
+        description="Filter donor costumes live by English name or sk_* code",
+        options={"TEXTEDIT_UPDATE"},
+    )
     show_donor_browser: BoolProperty(name="Donor Browser (AAClassic)", default=False)
+
+    # Studio UI overhaul: workflow mode, launch auto-config, live progress, Mesh Parts & power-user toggles
+    workflow_mode: EnumProperty(
+        name="Workflow Mode",
+        items=[
+            ("START", "Start", "Choose a workflow mode"),
+            ("MODIFY", "Modify / Retexture", "Simplified SH Studio-style UI for retexturing & removing parts"),
+            ("SCRATCH", "From Scratch", "Structured 6-step artist UI for modeling new costumes"),
+            ("CLASSIC", "Classic (All Panels)", "Original developer-style panels"),
+        ],
+        default="START",
+    )
+    is_configured: BoolProperty(name="Configured", default=True)
+    simplify_blender_ui: BoolProperty(name="Simplify Blender UI", default=True)
+    auto_preview_on_change: BoolProperty(
+        name="Auto-Preview on Texture / Slider Change",
+        description="Automatically refresh the 3D ArcheAge viewport preview when changing textures or finish sliders",
+        default=True,
+    )
+    uv_view_open: BoolProperty(name="UV View Open", default=False)
+
+    # Non-blocking live visual progress banner
+    busy_active: BoolProperty(name="Busy", default=False)
+    busy_label: StringProperty(name="Activity", default="")
+    busy_progress: FloatProperty(name="Progress", default=0.0, min=0.0, max=1.0)
+
+    # SH Studio-style Mesh Parts checklist
+    mesh_parts: CollectionProperty(type=AACMMeshPartItem)
+    active_part_index: IntProperty(name="Selected Mesh Part", default=0, update=_on_active_part_index)
+
+    # Configuration power-user toggles (all OFF by default for clean UI)
+    cfg_show_advanced_ids: BoolProperty(name="Show Advanced IDs & DB Settings", default=False)
+    cfg_show_advanced_materials: BoolProperty(name="Show Advanced Material / .mtl / Normal & Spec Layers", default=False)
+    cfg_show_advanced_lods: BoolProperty(name="Show Advanced LODs & Extras", default=False)
+    cfg_show_advanced_variants: BoolProperty(name="Show Raw Variant Paths & Diagnostics", default=False)
 
 
 CLASSES = (
@@ -373,6 +444,7 @@ CLASSES = (
     AACMGenderProps,
     AACMPreflightIssueItem,
     AACMRopeBoneItem,
+    AACMMeshPartItem,
     AACMDonorItem,
     AACMSceneProps,
 )

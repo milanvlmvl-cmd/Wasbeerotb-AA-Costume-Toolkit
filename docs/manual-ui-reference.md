@@ -1,17 +1,30 @@
 # AA Costume Maker — Complete UI Reference Manual
 
-This manual documents every preference, sub-panel, field, toggle, list, and button in the **AA Costume** N-panel (`View3D → Press N → AA Costume`).
+This manual documents every preference, workflow mode, sub-panel, field, toggle, list, and button in the **AA Costume** N-panel (`View3D → Press N → AA Costume`).
 
 ---
 
-## 0. Add-on Preferences
+## 0. Add-on Preferences & Launch Behavior
 
 Location: **Edit → Preferences → Add-ons → Object: AA Costume Maker**
 
 | Control | Type | What It Does |
 | --- | --- | --- |
+| **Open AA Costume Studio on Launch** | Checkbox *(default ON)* | Automatically opens the clean **AA Costume** sidebar in **Material Preview** mode on Blender startup and displays the ArcheAge Costume **Mode Picker** once configured (or a 1-click **Quick Setup** card on first run). |
 | **aacm CLI Executable** | File Path | Full path to the `aacm` CLI binary (`aacm.exe`, `.venv/bin/aacm`, etc.). Leave blank to auto-detect from `$AACM_BIN`, `<repo>/.venv/bin/aacm`, or system `PATH`. |
 | **Reference Library Folder** | Directory Path | Path to the extracted `refs/` directory containing `1.2/` and/or `aac35/`. Leave blank to auto-detect from `aacm.local.json` (`refs_dir`) or `<repo>/refs`. |
+
+### Workflow Modes & Native Drag-and-Drop (v0.6+)
+- **Start Screen (`START`):** Shown automatically on launch once configured — big buttons for **Modify / Retexture Costume**, **Create Costume From Scratch**, and **Open Existing Project (`costume.json`)**.
+- **Modify / Retexture (`MODIFY` — SH Studio style):** 4 clean numbered steps:
+  1. **Pick a Costume** — searchable 212-costume Donor Browser with 40×40 icon thumbnails and non-blocking **Load Selected Costume** (auto-creates `~/AA_Costumes/<slug>/` if no project is open).
+  2. **Remove Parts & UV View** — **Mesh Parts** checklist (`Scan Parts`, click any part to highlight it on the 3D model, uncheck its eye icon to hide/remove it non-destructively on export, **Restore All**, **Clear Highlight**, and **Open/Close UV Map View**).
+  3. **Texture & Material Look** — drag-and-drop PNG/DDS directly onto the 3D Viewport, live inline thumbnails for **Diffuse / Normal / Specular / Icon**, 3 big **Material Finish** buttons (**Cloth / Leather / Metal**), **Shininess / Normal Depth / Heel Height** sliders, debounced live 3D preview, and **Quick Pose Check** (**Stand / Run / Sit**).
+  4. **Fit Races & Export** — **Apply to All Same-Gender Races**, **Render 40×40 Icon**, **Check**, **Test In-Game (1.2)** (`Quick Test` & `Textures/Meshes Only`), **Export for AAClassic & 1.2**, **Copy Spawn Command**, and **Restore Stock 1.2 Pak & DB**.
+- **Create Costume From Scratch (`SCRATCH`):** 6 structured steps (**Reference Body & Rig** → **Model Health & UVs** with live triangle budget & **Check Normals** → **Materials, Paint & Bake** with live thumbnails → **Rigging & Rope Physics** with 1-click **Auto-Copy Body Weights from Nude** → **Fit All Races** → **Pre-flight & Export**).
+- **Classic (`CLASSIC`):** Shows all original 6 sub-panels documented in detail below.
+- **Configuration & Advanced (`AACM_PT_config`, collapsed by default):** Mode switcher, **Clean Studio View** / **Full Blender UI**, **Auto-Preview on Texture / Slider Change**, **Re-run Pak / Refs Setup**, and opt-in power-user toggles for IDs, `.mtl`/normal/specular bypass layers, LODs/extras, and CLI diagnostics.
+- **Drag-and-Drop (`bpy.types.FileHandler`, Blender 4.1+):** Drop `.png`/`.dds`/`.tga` onto the 3D Viewport to apply as Diffuse and refresh live preview; drop `.chr`/`.npz` to import into `AA Costume`; drop `costume.json` to open a project.
 
 ---
 

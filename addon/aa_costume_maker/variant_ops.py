@@ -188,6 +188,7 @@ class AACM_OT_load_variant(bpy.types.Operator):
                 scene_ops.strip_root_weights(obj, info["root_bone"])
                 gp = p.gender_f if v.endswith("_f") else p.gender_m
                 scene_ops.ensure_locked_skin_material(obj, gp)
+                scene_ops.set_nude_reference_visible(False)
         except Exception as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}

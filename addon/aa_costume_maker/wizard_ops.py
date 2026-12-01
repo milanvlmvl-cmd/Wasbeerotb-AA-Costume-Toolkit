@@ -162,9 +162,18 @@ class AACM_UL_donors(bpy.types.UIList):
         return flags, []
 
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
+        from . import live_preview
+
         row = layout.row(align=True)
-        row.label(text="", icon="CHECKMARK" if item.cached else "PACKAGE")
-        label = f"{item.code} — {item.display_name}" if item.display_name else item.code
+        icon_id = 0
+        if item.cached:
+            icon_p = live_preview.find_donor_icon_path(item.code)
+            icon_id = live_preview.get_image_icon_id(icon_p)
+        if icon_id:
+            row.label(text="", icon_value=icon_id)
+        else:
+            row.label(text="", icon="CHECKMARK" if item.cached else "PACKAGE")
+        label = f"{item.display_name} ({item.code})" if item.display_name else item.code
         row.label(text=label)
         g_str = ("F" if item.has_f else "") + ("/" if (item.has_f and item.has_m) else "") + ("M" if item.has_m else "")
         row.label(text=f"{item.variant_count}v · {g_str}")

@@ -69,6 +69,34 @@ def lock_nude_reference(nude_obj: bpy.types.Object) -> None:
     nude_obj["aacm_nude_ref"] = True
 
 
+def nude_reference_objects() -> list[bpy.types.Object]:
+    return [o for o in bpy.data.objects if o.type == "MESH" and o.get("aacm_nude_ref")]
+
+
+def set_nude_reference_visible(visible: bool) -> int:
+    """Show/hide the nude reference in the viewport and in renders. Returns how many objects changed.
+
+    A costume .chr already carries its own skin, and in game it replaces the nude body. Drawing the nude
+    reference under a loaded costume makes the body poke through it wherever the two surfaces touch or
+    the costume sits slightly inside the skin, so it is hidden while a costume is loaded. Hiding only
+    affects display (hide_set, not hide_viewport), so weight transfer and heel measurement still work.
+    """
+    count = 0
+    for obj in nude_reference_objects():
+        try:
+            obj.hide_set(not visible)
+        except RuntimeError:  # object not in the current view layer
+            pass
+        obj.hide_render = not visible
+        count += 1
+    return count
+
+
+def nude_reference_visible() -> bool:
+    objs = nude_reference_objects()
+    return any(o.visible_get() for o in objs) if objs else False
+
+
 def strip_root_weights(mesh_obj: bpy.types.Object, root_bone: str = ROOT_BONE_DEFAULT) -> int:
     """Remove any vertex weights on the root bone and lock/remove its vertex group. Returns affected vert count."""
     if mesh_obj.type != "MESH":
@@ -237,6 +265,7 @@ def scaffold_variant_scene(
         gender = variant.split("_", 1)[1]
         gp = scene.aacm.gender_f if gender == "f" else scene.aacm.gender_m
         ensure_locked_skin_material(costume_obj, gp)
+        set_nude_reference_visible(False)
 
     with sync.suppress_sync():
         scene.aacm.active_variant = variant
@@ -318,7 +347,26 @@ class AACM_OT_enforce_locks(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class AACM_OT_toggle_nude_reference(bpy.types.Operator):
+    bl_idname = "aacm.toggle_nude_reference"
+    bl_label = "Toggle Nude Reference"
+    bl_description = (
+        "Show or hide the nude reference body. It is hidden while a costume is loaded, because the "
+        "costume carries its own skin and the nude body would otherwise poke through it"
+    )
+
+    def execute(self, context):
+        if not nude_reference_objects():
+            self.report({"WARNING"}, "No nude reference in the scene (Load Nude + Rig first)")
+            return {"CANCELLED"}
+        show = not nude_reference_visible()
+        set_nude_reference_visible(show)
+        self.report({"INFO"}, "Nude reference shown" if show else "Nude reference hidden")
+        return {"FINISHED"}
+
+
 CLASSES = (
     AACM_OT_scaffold_scene,
     AACM_OT_enforce_locks,
+    AACM_OT_toggle_nude_reference,
 )

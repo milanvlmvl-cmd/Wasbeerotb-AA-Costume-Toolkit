@@ -188,18 +188,19 @@ def build_archeage_material_nodes(
     }
 
 
-def apply_preview_to_scene(
-    scene,
+def apply_preview_shader_to_mesh(
+    mesh_obj: bpy.types.Object,
+    gp,
     *,
     diffuse_path: Path | None = None,
     normal_path: Path | None = None,
     specular_path: Path | None = None,
 ) -> list[dict]:
-    """Apply the ArcheAge preview shader to all non-skin material slots on the active costume mesh."""
-    mesh_obj = scene_ops.find_scene_costume_mesh()
-    if mesh_obj is None:
-        raise RuntimeError("No costume mesh found in 'AA Costume' collection")
-    gp = material_ops.active_gender_props(scene)
+    """Apply the ArcheAge preview shader to every non-skin material slot of `mesh_obj`, using gender props `gp`.
+
+    Map paths left as None fall back to the project's own diffuse / bypass maps.
+    """
+    scene = bpy.context.scene
     df_p = diffuse_path or variant_ops.resolve_project_path(scene, gp.diffuse)
     ddn_p = normal_path or variant_ops.resolve_project_path(scene, gp.ddn_bypass_path)
     sp_p = specular_path or variant_ops.resolve_project_path(scene, gp.sp_bypass_path)
@@ -224,7 +225,28 @@ def apply_preview_to_scene(
             specular_path=sp_p,
         )
         results.append(res)
+    mesh_obj.data.update()
     return results
+
+
+def apply_preview_to_scene(
+    scene,
+    *,
+    diffuse_path: Path | None = None,
+    normal_path: Path | None = None,
+    specular_path: Path | None = None,
+) -> list[dict]:
+    """Apply the ArcheAge preview shader to all non-skin material slots on the active costume mesh."""
+    mesh_obj = scene_ops.find_scene_costume_mesh()
+    if mesh_obj is None:
+        raise RuntimeError("No costume mesh found in 'AA Costume' collection")
+    return apply_preview_shader_to_mesh(
+        mesh_obj,
+        material_ops.active_gender_props(scene),
+        diffuse_path=diffuse_path,
+        normal_path=normal_path,
+        specular_path=specular_path,
+    )
 
 
 class AACM_OT_apply_preview_shader(bpy.types.Operator):
