@@ -11,6 +11,7 @@ AA Costume Maker is a Blender add-on and Python CLI toolchain for creating and m
 | **Overview** (`README.md`, this file) | Everyone | Workflow summary, features, practical trade-offs, guardrails, and pitfalls |
 | [UI Reference Manual](docs/manual-ui-reference.md) | Artists & Testers | Button-by-button reference for every panel, field, toggle, and operator in the **AA Costume** N-panel |
 | [Guide: Retexturing & Modifying Existing Costumes](docs/guide-retexture-and-modify.md) | Artists | Step-by-step walkthrough starting from the 212-costume Donor Browser |
+| [Retexture Conventions](docs/conventions-retexture.md) | Artists & Maintainers | Every naming, path, texture, material, mesh and DB rule a costume must follow to work in ArcheAge, with where each was learned |
 | [Beginner's Guide: Making a Costume from Scratch](docs/guide-from-scratch.md) | Beginners & 3D Artists | End-to-end guide from planning and modeling to rigging, auto-fit, and release |
 | [Install on Windows](docs/install-windows.md) | Windows Users | Precompiled bundle & from-source setup, Blender add-on install, `aacm.local.json` |
 | [Install on Linux](docs/install-linux.md) | Linux Users | Precompiled bundle & from-source setup, Blender add-on install, 1.2 local server notes |
