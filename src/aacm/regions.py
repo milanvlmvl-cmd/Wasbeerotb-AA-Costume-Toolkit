@@ -201,6 +201,8 @@ def build(mesh, slots: list[Slot], width: int, height: int, sheet: str | None = 
         if s.is_skin:
             skin |= cov
             continue
+        if s.shader == "cut":
+            continue
         if sheet is not None and s.diffuse != sheet:
             continue  # samples another texture
         labels[cov & (labels == UNUSED)] = s.index
@@ -211,11 +213,155 @@ def build(mesh, slots: list[Slot], width: int, height: int, sheet: str | None = 
     return RegionMap(padded, core, slots, count > 1, padding)
 
 
+PAINTED_REGION_PALETTE: dict[str, tuple[int, int, int]] = {
+    "cloth": (51, 115, 217),
+    "leather": (140, 77, 38),
+    "metal": (217, 217, 230),
+    "gold_trim": (242, 199, 51),
+    "skin_flat": (128, 128, 128),
+}
+
+
+def apply_material_id_map(
+    rm: RegionMap,
+    id_img_rgb: np.ndarray,
+    palette: dict[str, tuple[int, int, int]] | None = None,
+    tolerance: float = 48.0,
+) -> RegionMap:
+    """Override regions inside `rm.core` using a painted Material-ID RGB map.
+
+    Pixels inside `rm.core` are matched to the nearest colour in `palette` (Euclidean distance in
+    0..255 RGB) within `tolerance`:
+    - ``"cloth"`` (the default Paint Regions canvas fill) leaves pixels on their original `.mtl`
+      slot so slot-level sliders (e.g. ``cos``, ``cos2``) continue to govern unpainted areas.
+    - ``"skin_flat"`` marks pixels as ``SKIN`` (-2) and removes them from `core` (flattened / zeroed).
+    - Other painted kinds (``"leather"``, ``"metal"``, ``"gold_trim"``, ...) split off into virtual
+      `Slot` entries named ``f"id:{kind}"`` that inherit ``(shader, genmask, textures)`` from the
+      underlying `.mtl` slot so D6 split/colour encoding stays faithful to each pixel's `.mtl` shader.
+
+    Pixels outside `rm.core` (``SKIN`` and ``UNUSED``) are preserved and re-padded from the updated
+    core using `rm.padding`.
+    """
+    pal = PAINTED_REGION_PALETTE if palette is None else palette
+    if not pal or not rm.core.any():
+        return rm
+
+    h, w = rm.shape
+    arr = np.asarray(id_img_rgb)
+    if arr.ndim != 3 or arr.shape[2] < 3:
+        raise ValueError(f"expected (H, W, 3) RGB image, got shape {arr.shape}")
+    arr = arr[..., :3]
+    if arr.shape[:2] != (h, w):
+        u8 = np.clip(np.round(arr), 0, 255).astype(np.uint8)
+        rgb = np.asarray(Image.fromarray(u8, "RGB").resize((w, h), Image.NEAREST), dtype=np.float64)
+    else:
+        rgb = arr.astype(np.float64)
+
+    names = list(pal.keys())
+    colors = np.array([pal[k] for k in names], dtype=np.float64)
+
+    core_ys, core_xs = np.nonzero(rm.core)
+    core_pts = rgb[core_ys, core_xs]
+    dists = np.linalg.norm(core_pts[:, None, :] - colors[None, :, :], axis=-1)
+    nearest = np.argmin(dists, axis=-1)
+    min_dist = dists[np.arange(len(core_pts)), nearest]
+    matched = min_dist <= tolerance
+
+    new_labels = np.full((h, w), UNUSED, dtype=np.int16)
+    new_labels[rm.core] = rm.labels[rm.core]
+    new_core = rm.core.copy()
+    skin_flat_mask = np.zeros((h, w), dtype=bool)
+    new_slots = list(rm.slots)
+    next_idx = max((s.index for s in new_slots), default=-1) + 1
+    changed = False
+
+    if "skin_flat" in pal:
+        sf_idx = names.index("skin_flat")
+        sf_sel = matched & (nearest == sf_idx)
+        if sf_sel.any():
+            ys, xs = core_ys[sf_sel], core_xs[sf_sel]
+            skin_flat_mask[ys, xs] = True
+            new_core[ys, xs] = False
+            new_labels[ys, xs] = SKIN
+            changed = True
+
+    orig_core_labels = rm.labels[core_ys, core_xs]
+    for orig_slot in rm.slots:
+        slot_sel = orig_core_labels == orig_slot.index
+        if not slot_sel.any():
+            continue
+        for k_idx, kind in enumerate(names):
+            if kind in ("cloth", "skin_flat"):
+                continue
+            sel = matched & slot_sel & (nearest == k_idx)
+            if not sel.any():
+                continue
+            ys, xs = core_ys[sel], core_xs[sel]
+            new_slots.append(
+                Slot(
+                    index=next_idx,
+                    name=f"id:{kind}",
+                    shader=orig_slot.shader,
+                    genmask=orig_slot.genmask,
+                    textures=dict(orig_slot.textures),
+                )
+            )
+            new_labels[ys, xs] = next_idx
+            next_idx += 1
+            changed = True
+
+    if not changed:
+        return rm
+
+    new_labels[(rm.labels == SKIN) & ~rm.core] = SKIN
+    padded = dilate_labels(new_labels, ~new_core & ~skin_flat_mask, rm.padding)
+    return RegionMap(padded, new_core, new_slots, rm.overlap.copy(), rm.padding)
+
+
 PALETTE = np.array([[230, 80, 60], [60, 160, 230], [90, 200, 90], [230, 200, 50], [190, 90, 220], [240, 140, 40]],
                    np.uint8)
 
+# ArcheAge's 2048x1024 character sheet reserves an L-shaped right-hand zone for the runtime skin/head atlas:
+#   top-right 512x512  (U >= 0.750, game V < 0.500)
+#   bottom-right 256x512 (U >= 0.875, game V >= 0.500)
+SKIN_ATLAS_TOP_U = 0.75
+SKIN_ATLAS_BOTTOM_U = 0.875
+SKIN_ATLAS_SPLIT_V = 0.50
+SKIN_ATLAS_MARGIN = 0.005
 
-def preview(rm: RegionMap, background: np.ndarray | None = None) -> np.ndarray:
+
+def uv_in_skin_reserved_zone(
+    u: np.ndarray,
+    v_game: np.ndarray,
+    *,
+    margin: float = SKIN_ATLAS_MARGIN,
+) -> np.ndarray:
+    """Return a boolean mask of in-unit UVs falling inside ArcheAge's right-hand reserved skin-atlas zone."""
+    u_arr = np.asarray(u, dtype=np.float64)
+    v_arr = np.asarray(v_game, dtype=np.float64)
+    in_unit = (u_arr >= -0.02) & (u_arr <= 1.02) & (v_arr >= -0.02) & (v_arr <= 1.02)
+    top_right = (u_arr > SKIN_ATLAS_TOP_U + margin) & (v_arr < SKIN_ATLAS_SPLIT_V - margin)
+    bottom_right = u_arr > SKIN_ATLAS_BOTTOM_U + margin
+    return in_unit & (top_right | bottom_right)
+
+
+def skin_reserved_pixel_mask(width: int, height: int) -> np.ndarray:
+    """Return a (height, width) bool mask covering the reserved right-hand L-shaped skin-atlas zone."""
+    mask = np.zeros((height, width), dtype=bool)
+    top_x = int(round(width * SKIN_ATLAS_TOP_U))
+    bot_x = int(round(width * SKIN_ATLAS_BOTTOM_U))
+    split_y = int(round(height * SKIN_ATLAS_SPLIT_V))
+    mask[:split_y, top_x:] = True
+    mask[split_y:, bot_x:] = True
+    return mask
+
+
+def preview(
+    rm: RegionMap,
+    background: np.ndarray | None = None,
+    *,
+    show_skin_reserved: bool = True,
+) -> np.ndarray:
     """RGB picture of the region map: one colour per slot (padding drawn lighter), skin grey, unused black;
     over `background` (e.g. the diffuse) at 50% if given."""
     h, w = rm.shape
@@ -228,4 +374,14 @@ def preview(rm: RegionMap, background: np.ndarray | None = None) -> np.ndarray:
     out[rm.labels == SKIN] = 110
     if background is not None:
         out = out * 0.55 + background[..., :3].astype(np.float64) * 0.45
+    if show_skin_reserved and w >= 16 and h >= 8:
+        res_m = skin_reserved_pixel_mask(w, h)
+        out[res_m] = out[res_m] * 0.70 + np.array([190.0, 45.0, 45.0]) * 0.30
+        top_x = max(0, min(w - 2, int(round(w * SKIN_ATLAS_TOP_U))))
+        bot_x = max(0, min(w - 2, int(round(w * SKIN_ATLAS_BOTTOM_U))))
+        split_y = max(0, min(h - 2, int(round(h * SKIN_ATLAS_SPLIT_V))))
+        border = np.array([235.0, 60.0, 60.0])
+        out[:split_y, top_x:top_x + 2] = border
+        out[split_y:split_y + 2, top_x:bot_x + 2] = border
+        out[split_y:, bot_x:bot_x + 2] = border
     return np.clip(out, 0, 255).astype(np.uint8)

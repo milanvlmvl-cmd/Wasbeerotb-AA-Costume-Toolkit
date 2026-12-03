@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import json
+import time
 from pathlib import Path
 
 import bpy
 import numpy as np
 from bpy.props import BoolProperty, StringProperty
 
-from . import cli_bridge, scene_ops, sync
+from . import cli_bridge, common, scene_ops, sync
 
 STATUS_ICONS = {
     "ready": "SEQUENCE_COLOR_04",
@@ -17,28 +19,33 @@ STATUS_ICONS = {
     "empty": "RADIOBUT_OFF",
 }
 
-
-def resolve_project_path(scene, rel_or_abs: str) -> Path | None:
-    if not rel_or_abs:
-        return None
-    p = Path(rel_or_abs)
-    if p.is_absolute():
-        return p
-    cj = scene.aacm.costume_json
-    if cj:
-        return (Path(cj).resolve().parent / p).resolve()
-    return p.resolve()
+resolve_project_path = common.resolve_project_path
+make_relative_to_project = common.make_relative_to_project
 
 
-def make_relative_to_project(scene, path: Path) -> str:
-    cj = scene.aacm.costume_json
-    if cj:
-        base = Path(cj).resolve().parent
-        try:
-            return str(path.resolve().relative_to(base))
-        except ValueError:
-            pass
-    return str(path.resolve())
+def unmasked_cache_path(proj_dir: Path, variant: str) -> Path:
+    """Return the hidden unmasked `.npz` cache path for non-destructive part restoration."""
+    return proj_dir / "meshes" / f".unmasked_{variant}.npz"
+
+
+def preserve_current_variant_before_switch(scene) -> None:
+    """Auto-save dirty active variant mesh & hidden parts before switching races or gender."""
+    p = scene.aacm
+    if not p.costume_json or not p.auto_save_on_switch:
+        return
+    cur_mesh = scene_ops.find_scene_costume_mesh()
+    if cur_mesh is None:
+        return
+    cur_v = cur_mesh.get("aacm_variant")
+    if not cur_v:
+        return
+    cur_row = next((r for r in p.variants if r.prefix == cur_v), None)
+    if cur_row is None or not cur_row.mesh_dirty:
+        return
+    try:
+        bpy.ops.aacm.export_active_variant(variant=str(cur_v))
+    except Exception:
+        pass
 
 
 def build_mesh_from_export_npz(
@@ -151,24 +158,38 @@ class AACM_OT_load_variant(bpy.types.Operator):
         donor = row.donor if (row and row.donor) else "sk_library001"
         mesh_p = resolve_project_path(context.scene, row.mesh) if (row and row.mesh) else None
 
-        addon = context.preferences.addons.get(__package__)
-        refs_cfg = addon.preferences.refs_dir if addon else ""
-        refs = cli_bridge.find_refs_dir(refs_cfg)
+        _, refs = common.get_cli_env(context)
 
         try:
             has_saved_mesh = bool(mesh_p and mesh_p.is_file())
+            want_donor = (not has_saved_mesh) and self.use_donor_if_empty
+            donor_available = False
+            if want_donor:
+                target_t = scene_ops.pick_target_for_variant(context.scene, v)
+                vfolder = scene_ops.variant_folder(v)
+                for cand_t in (target_t, "aac35" if target_t != "aac35" else "1.2"):
+                    if (refs / cand_t / vfolder / "costume" / f"{v}_{donor}" / f"{v}_{donor}.chr").is_file():
+                        donor_available = True
+                        break
+
             info = scene_ops.scaffold_variant_scene(
                 context.scene,
                 v,
                 refs_dir=refs,
-                import_donor=(not has_saved_mesh and self.use_donor_if_empty),
+                import_donor=(want_donor and donor_available),
                 donor=donor,
             )
+            loaded_costume = bool(info.get("costume_mesh"))
             if has_saved_mesh:
                 arm = bpy.data.objects.get(info["armature"])
                 cos_col = bpy.data.collections.get("AA Costume")
                 if mesh_p.suffix.lower() == ".npz":
-                    obj = build_mesh_from_export_npz(mesh_p, f"{v}_costume", cos_col, arm)
+                    load_p = mesh_p
+                    if p.costume_json:
+                        unmasked_p = unmasked_cache_path(Path(p.costume_json).resolve().parent, v)
+                        if unmasked_p.is_file():
+                            load_p = unmasked_p
+                    obj = build_mesh_from_export_npz(load_p, f"{v}_costume", cos_col, arm)
                 else:
                     cli_bridge.ensure_aacm_importable()
                     from aacm.blender.importer import import_chr
@@ -187,15 +208,64 @@ class AACM_OT_load_variant(bpy.types.Operator):
                 obj["aacm_costume_mesh"] = True
                 scene_ops.strip_root_weights(obj, info["root_bone"])
                 gp = p.gender_f if v.endswith("_f") else p.gender_m
-                scene_ops.ensure_locked_skin_material(obj, gp)
+                scene_ops.ensure_locked_skin_material(obj, gp, force_add=False)
                 scene_ops.set_nude_reference_visible(False)
+                loaded_costume = True
         except Exception as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
 
+        from . import live_preview, parts_ops
+
         refresh_variant_statuses(context.scene)
-        p.last_status = f"Loaded variant {v}"
-        self.report({"INFO"}, f"Loaded variant {v}")
+        parts_ops._clear_highlight()
+        if loaded_costume:
+            try:
+                bpy.ops.aacm.scan_mesh_parts()
+            except Exception:
+                pass
+            gp = p.gender_f if v.endswith("_f") else p.gender_m
+            loaded_obj = scene_ops.find_scene_costume_mesh(v)
+            if row is not None and row.hidden_parts_json:
+                try:
+                    hidden_ids = set(json.loads(row.hidden_parts_json or "[]"))
+                except Exception:
+                    hidden_ids = set()
+                if hidden_ids and loaded_obj is not None:
+                    with sync.suppress_sync():
+                        for it in p.mesh_parts:
+                            it.visible = it.part_id not in hidden_ids
+                    parts_ops.apply_parts_visibility_mask(loaded_obj, context.scene)
+            has_cut_or_skin = bool(
+                loaded_obj
+                and any(
+                    m and (m.get("aacm_cut_volume") or m.get("aacm_locked_skin"))
+                    for m in loaded_obj.data.materials
+                )
+            )
+            # Apply cached/direct preview shader immediately (including headless when diffuse or cut/skin exist)
+            if gp.diffuse or has_cut_or_skin or not getattr(bpy.app, "background", False):
+                live_preview.apply_cached_or_direct_preview(context.scene)
+            if not getattr(bpy.app, "background", False):
+                live_preview.schedule_live_preview(context.scene, delay=0.15)
+        else:
+            with sync.suppress_sync():
+                p.mesh_parts.clear()
+
+        if row is not None:
+            row.mesh_dirty = False
+
+        live_preview.sync_heel_plane(context.scene)
+        live_preview.sync_uv_editor_image(context.scene)
+        common.redraw_viewports(context)
+
+        if want_donor and not donor_available:
+            msg = f"No {v} costume mesh for donor '{donor}' (showing reference body)"
+            p.last_status = msg
+            self.report({"WARNING"}, msg)
+        else:
+            p.last_status = f"Loaded variant {v}"
+            self.report({"INFO"}, f"Loaded variant {v}")
         return {"FINISHED"}
 
 
@@ -216,6 +286,10 @@ class AACM_OT_export_active_variant(bpy.types.Operator):
             self.report({"ERROR"}, "No active variant selected")
             return {"CANCELLED"}
 
+        if len(scene_ops.find_variant_costume_meshes(v)) > 1:
+            self.report({"ERROR"}, f"Multiple unjoined meshes in 'AA Costume' for {v} — click 'Join Meshes' before exporting")
+            return {"CANCELLED"}
+
         mesh_obj = scene_ops.find_scene_costume_mesh(v)
         arm = scene_ops.find_scene_armature()
         if mesh_obj is None:
@@ -231,26 +305,49 @@ class AACM_OT_export_active_variant(bpy.types.Operator):
 
         cli_bridge.ensure_aacm_importable()
         from aacm.blender.exporter import export_object
+        from . import parts_ops
 
         root_bone = arm.get("aacm_root_bone", scene_ops.ROOT_BONE_DEFAULT)
         scene_ops.strip_root_weights(mesh_obj, root_bone)
 
         bone_names = [b.name for b in arm.data.bones]
+        proj_dir = Path(p.costume_json).resolve().parent
+        out_npz = proj_dir / "meshes" / f"{v}.npz"
+        out_npz.parent.mkdir(parents=True, exist_ok=True)
+        unmasked_p = unmasked_cache_path(proj_dir, v)
+        mask_mod = mesh_obj.modifiers.get(parts_ops.MASK_MODIFIER)
+
         try:
+            if mask_mod is not None:
+                prev_show = mask_mod.show_viewport
+                try:
+                    mask_mod.show_viewport = False
+                    mesh_obj.update_tag()
+                    context.view_layer.update()
+                    unmasked_em, _ = export_object(mesh_obj, bone_names)
+                    unmasked_em.save(unmasked_p)
+                finally:
+                    mask_mod.show_viewport = prev_show
+                    mesh_obj.update_tag()
+                    context.view_layer.update()
+            elif unmasked_p.is_file():
+                unmasked_p.unlink()
+
             em, rep = export_object(mesh_obj, bone_names)
         except Exception as exc:
             self.report({"ERROR"}, f"Export failed: {exc}")
             return {"CANCELLED"}
 
-        proj_dir = Path(p.costume_json).resolve().parent
-        out_npz = proj_dir / "meshes" / f"{v}.npz"
-        out_npz.parent.mkdir(parents=True, exist_ok=True)
         em.save(out_npz)
 
         row = next((r for r in p.variants if r.prefix == v), None)
         if row is not None:
             row.mesh = make_relative_to_project(context.scene, out_npz)
             row.status = "ready"
+            row.mesh_mtime = time.time()
+            row.mesh_dirty = False
+            if len(p.mesh_parts) > 0 and (p.active_variant == v or mesh_obj.get("aacm_variant") == v):
+                row.hidden_parts_json = json.dumps([it.part_id for it in p.mesh_parts if not it.visible])
         sync.save_to_json(context.scene)
         p.last_status = f"Saved {v}.npz ({rep['triangles']} tris)"
         self.report({"INFO"}, f"Exported {v} -> {out_npz.name} ({rep['triangles']} tris)")
@@ -398,16 +495,67 @@ class AACM_OT_measure_heel_from_mesh(bpy.types.Operator):
             return {"CANCELLED"}
 
         from mathutils import Vector
-        cos_min_z = min((cos.matrix_world @ Vector(co)).z for co in cos.bound_box)
-        nude_min_z = min((nude.matrix_world @ Vector(co)).z for co in nude.bound_box)
+
+        gp = p.gender_f if (v or p.active_gender or "f").endswith("_f") or p.active_gender == "f" else p.gender_m
+        cut_mat_indices: set[int] = set()
+        for idx, mat in enumerate(cos.data.materials):
+            slot = gp.slots[idx] if idx < len(gp.slots) else None
+            if common.is_cut_slot(mat, slot):
+                cut_mat_indices.add(idx)
+
+        non_cut_verts: set[int] = set()
+        if len(cos.data.polygons) > 0:
+            for poly in cos.data.polygons:
+                if poly.material_index not in cut_mat_indices:
+                    for vi in poly.vertices:
+                        non_cut_verts.add(int(vi))
+
+        if non_cut_verts:
+            cos_min_z = min((cos.matrix_world @ cos.data.vertices[vi].co).z for vi in non_cut_verts)
+        elif len(cos.data.vertices) > 0 and not cut_mat_indices:
+            cos_min_z = min((cos.matrix_world @ vert.co).z for vert in cos.data.vertices)
+        else:
+            cos_min_z = min((cos.matrix_world @ Vector(co)).z for co in cos.bound_box)
+
+        nude_min_z = (
+            min((nude.matrix_world @ vert.co).z for vert in nude.data.vertices)
+            if len(nude.data.vertices) > 0
+            else min((nude.matrix_world @ Vector(co)).z for co in nude.bound_box)
+        )
         heel = round(max(0.0, min(0.25, nude_min_z - cos_min_z)), 3)
 
-        row = next((r for r in p.variants if r.prefix == v), None)
+        row = next((r for r in p.variants if r.prefix == v), None) if (v and v != p.active_variant) else common.active_variant_row(context.scene)
         if row is not None:
             row.heel_offset_height = heel
         p.last_status = f"Measured {v} heel: {heel:.3f} m"
         self.report({"INFO"}, f"Measured {v} heel height: {heel:.3f} m")
         return {"FINISHED"}
+
+
+class AACM_OT_switch_race(bpy.types.Operator):
+    bl_idname = "aacm.switch_race"
+    bl_label = "Switch Race Variant"
+    bl_description = "Switch cleanly to the selected race for the active gender and load it into the viewport"
+
+    race: StringProperty(name="Race Prefix", default="nu")
+
+    def execute(self, context):
+        p = context.scene.aacm
+        race = self.race.strip().lower()
+        if race not in scene_ops.RACE_FOLDERS:
+            self.report({"ERROR"}, f"Unknown race prefix: {self.race!r}")
+            return {"CANCELLED"}
+        sync.ensure_variant_rows(p)
+        gender = p.active_gender or "f"
+        target_v = f"{race}_{gender}"
+        preserve_current_variant_before_switch(context.scene)
+        with sync.suppress_sync():
+            p.active_variant = target_v
+            for idx, r in enumerate(p.variants):
+                if r.prefix == target_v:
+                    p.active_variant_index = idx
+                    break
+        return bpy.ops.aacm.load_variant(variant=target_v)
 
 
 CLASSES = (
@@ -416,4 +564,5 @@ CLASSES = (
     AACM_OT_export_active_variant,
     AACM_OT_transfer_from_master,
     AACM_OT_measure_heel_from_mesh,
+    AACM_OT_switch_race,
 )

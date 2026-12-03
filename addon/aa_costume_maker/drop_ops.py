@@ -7,7 +7,22 @@ from pathlib import Path
 import bpy
 from bpy.props import StringProperty
 
-from . import live_preview, scene_ops, sync, variant_ops, workspace_ops
+from . import common, live_preview, scene_ops, sync, variant_ops
+
+
+def is_costume_session_active(context) -> bool:
+    """Return True when a costume project, workflow mode, mesh, or reference rig is active."""
+    scene = getattr(context, "scene", None) if context else None
+    if scene is None or not hasattr(scene, "aacm"):
+        return False
+    p = scene.aacm
+    if p.costume_json or p.workflow_mode != "START":
+        return True
+    if scene_ops.find_scene_costume_mesh() is not None:
+        return True
+    if scene_ops.find_scene_armature() is not None:
+        return True
+    return False
 
 
 class AACM_OT_drop_texture(bpy.types.Operator):
@@ -26,9 +41,21 @@ class AACM_OT_drop_texture(bpy.types.Operator):
         scene = context.scene
         p = scene.aacm
         g = p.active_gender or "f"
-        gp = p.gender_f if g == "f" else p.gender_m
-        gp.diffuse = variant_ops.make_relative_to_project(scene, p_file)
-        workspace_ops.activate_studio_workspace(context, simplify_layout=bool(p.simplify_blender_ui))
+        gp = common.active_gender_props(scene)
+        gp.diffuse = common.make_relative_to_project(scene, p_file)
+
+        # Non-intrusive: only switch SOLID -> MATERIAL shading if currently SOLID, never reset user layout
+        if not getattr(bpy.app, "background", False) and getattr(context, "window", None) and context.window.screen:
+            for area in context.window.screen.areas:
+                if area.type == "VIEW_3D":
+                    for space in area.spaces:
+                        if space.type == "VIEW_3D" and hasattr(space, "shading") and space.shading.type == "SOLID":
+                            try:
+                                space.shading.type = "MATERIAL"
+                            except Exception:
+                                pass
+
+        live_preview.apply_cached_or_direct_preview(scene)
         live_preview.schedule_live_preview(scene, delay=0.1)
         p.last_status = f"Applied texture: {p_file.name}"
         self.report({"INFO"}, f"Applied {p_file.name} as {'Female' if g == 'f' else 'Male'} diffuse")
@@ -42,6 +69,13 @@ class AACM_OT_drop_mesh(bpy.types.Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     filepath: StringProperty(subtype="FILE_PATH", options={"SKIP_SAVE"})
+    filter_glob: StringProperty(default="*.chr;*.npz;*.glb;*.gltf;*.fbx;*.obj", options={"HIDDEN"})
+
+    def invoke(self, context, event):
+        if self.filepath:
+            return self.execute(context)
+        context.window_manager.fileselect_add(self)
+        return {"RUNNING_MODAL"}
 
     def execute(self, context):
         p_file = Path(self.filepath)
@@ -62,21 +96,18 @@ class AACM_OT_drop_mesh(bpy.types.Operator):
         if col.name not in scene.collection.children:
             scene.collection.children.link(col)
 
+        imported_objs: list[bpy.types.Object] = []
         if suffix == ".npz":
             obj = variant_ops.build_mesh_from_export_npz(p_file, p_file.stem, col, arm)
-            scene_ops.strip_root_weights(obj)
+            if obj is not None:
+                imported_objs.append(obj)
         elif suffix == ".chr":
             from . import cli_bridge
             cli_bridge.ensure_aacm_importable()
             from aacm.blender.importer import import_chr
-            res = import_chr(p_file, collection_name="AA Costume", create_armature=False)
-            obj = res.mesh_object
-            if arm is not None and obj is not None:
-                obj.parent = arm
-                mod = obj.modifiers.new("Armature", "ARMATURE")
-                mod.object = arm
+            obj, _ = import_chr(p_file, name=p_file.stem, with_armature=False, collection="AA Costume")
             if obj is not None:
-                scene_ops.strip_root_weights(obj)
+                imported_objs.append(obj)
         elif suffix in (".glb", ".gltf"):
             before = set(bpy.data.objects)
             bpy.ops.import_scene.gltf(filepath=str(p_file))
@@ -85,6 +116,7 @@ class AACM_OT_drop_mesh(bpy.types.Operator):
                 for c in list(o.users_collection):
                     c.objects.unlink(o)
                 col.objects.link(o)
+            imported_objs.extend(new_objs)
         elif suffix == ".fbx":
             before = set(bpy.data.objects)
             bpy.ops.import_scene.fbx(filepath=str(p_file))
@@ -93,6 +125,7 @@ class AACM_OT_drop_mesh(bpy.types.Operator):
                 for c in list(o.users_collection):
                     c.objects.unlink(o)
                 col.objects.link(o)
+            imported_objs.extend(new_objs)
         elif suffix == ".obj":
             before = set(bpy.data.objects)
             bpy.ops.wm.obj_import(filepath=str(p_file))
@@ -101,14 +134,39 @@ class AACM_OT_drop_mesh(bpy.types.Operator):
                 for c in list(o.users_collection):
                     c.objects.unlink(o)
                 col.objects.link(o)
+            imported_objs.extend(new_objs)
         else:
             self.report({"ERROR"}, f"Unsupported mesh format: {suffix}")
             return {"CANCELLED"}
+
+        gp = common.active_gender_props(scene)
+        root_bone = arm.get("aacm_root_bone", scene_ops.ROOT_BONE_DEFAULT) if arm is not None else scene_ops.ROOT_BONE_DEFAULT
+        if imported_objs:
+            scene_ops.set_nude_reference_visible(False)
+        for o in imported_objs:
+            if o is not None and o.type == "MESH":
+                if not o.get("aacm_variant"):
+                    o["aacm_variant"] = p.active_variant or "nu_f"
+                o["aacm_costume_mesh"] = True
+                if arm is not None:
+                    has_arm_mod = any(m.type == "ARMATURE" and m.object is not None for m in o.modifiers)
+                    if not has_arm_mod:
+                        o.parent = arm
+                        mod = o.modifiers.new("Armature", "ARMATURE")
+                        mod.object = arm
+                    elif o.parent is None:
+                        o.parent = arm
+                scene_ops.strip_root_weights(o, root_bone)
+                scene_ops.ensure_locked_skin_material(o, gp, force_add=False)
 
         try:
             bpy.ops.aacm.scan_mesh_parts()
         except Exception:
             pass
+        live_preview.apply_cached_or_direct_preview(scene)
+        if not getattr(bpy.app, "background", False):
+            live_preview.schedule_live_preview(scene, delay=0.1)
+        common.redraw_viewports(context)
         p.last_status = f"Imported mesh: {p_file.name}"
         self.report({"INFO"}, p.last_status)
         return {"FINISHED"}
@@ -127,8 +185,19 @@ class AACM_OT_drop_project(bpy.types.Operator):
             self.report({"ERROR"}, f"File not found: {self.filepath}")
             return {"CANCELLED"}
         sync.load_from_json(context.scene, str(p_file))
-        if context.scene.aacm.workflow_mode == "START":
-            context.scene.aacm.workflow_mode = "MODIFY"
+        p = context.scene.aacm
+        if p.workflow_mode == "START":
+            p.workflow_mode = "MODIFY"
+        # Auto-load the first enabled variant with a mesh into the viewport
+        chosen = next(
+            (v.prefix for v in p.variants if v.enabled and v.status == "ready"),
+            next((v.prefix for v in p.variants if v.enabled), None),
+        )
+        if chosen and not getattr(bpy.app, "background", False):
+            try:
+                bpy.ops.aacm.load_variant(variant=chosen)
+            except Exception:
+                pass
         self.report({"INFO"}, f"Opened project: {p_file.name}")
         return {"FINISHED"}
 
@@ -150,7 +219,11 @@ if hasattr(bpy.types, "FileHandler"):
 
         @classmethod
         def poll_drop(cls, context):
-            return context.area is not None and context.area.type == "VIEW_3D"
+            return (
+                context.area is not None
+                and context.area.type == "VIEW_3D"
+                and is_costume_session_active(context)
+            )
 
     class AACM_FH_drop_mesh(bpy.types.FileHandler):
         bl_idname = "AACM_FH_drop_mesh"

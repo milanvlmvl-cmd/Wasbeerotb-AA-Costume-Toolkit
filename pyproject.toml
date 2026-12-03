@@ -11,9 +11,13 @@ dependencies = ["numpy>=2", "pillow>=11"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+gui = ["PySide6-Essentials>=6.6", "PyOpenGL>=3.1"]
 
 [project.scripts]
 aacm = "aacm.cli:main"
+
+[project.gui-scripts]
+aacm-viewer = "aacm.viewer.app:main"
 
 [tool.setuptools.dynamic]
 version = { attr = "aacm.__version__" }

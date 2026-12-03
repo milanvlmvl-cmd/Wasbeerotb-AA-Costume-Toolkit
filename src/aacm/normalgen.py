@@ -211,8 +211,16 @@ def tilt_median(n: np.ndarray, where: np.ndarray) -> float:
 
 # --- Generator --------------------------------------------------------------------------------------------
 
+def _resolve_opt_path(p: str | None, base_dir: Path | None) -> Path | None:
+    """Resolve an optional asset path against `base_dir` when relative."""
+    if not p:
+        return None
+    path = Path(p)
+    return path if path.is_absolute() or base_dir is None else (base_dir / path)
+
+
 def generate(diffuse: np.ndarray, rm: regions.RegionMap | None, settings: NormalSettings,
-             spec: dds.MapSpec = dds.NORMAL) -> NormalResult:
+             spec: dds.MapSpec = dds.NORMAL, base_dir: Path | None = None) -> NormalResult:
     """diffuse: (H, W, 3) 0-255 at the map size; rm: region map at the same size (None = all used)."""
     size = (spec.width, spec.height)
     h, w = spec.height, spec.width
@@ -220,9 +228,10 @@ def generate(diffuse: np.ndarray, rm: regions.RegionMap | None, settings: Normal
     used = rm.used() if rm is not None else np.ones((h, w), bool)
     core = rm.core if rm is not None else used
 
-    if settings.bypass.path:
+    bypass_p = _resolve_opt_path(settings.bypass.path, base_dir)
+    if bypass_p is not None:
         b = settings.bypass
-        n = rgb_to_normals(load_image(b.path, size))
+        n = rgb_to_normals(load_image(bypass_p, size))
         if b.flip_green:
             n[..., 1] *= -1
         n = scale_tilt(n, b.strength)
@@ -233,11 +242,13 @@ def generate(diffuse: np.ndarray, rm: regions.RegionMap | None, settings: Normal
 
     n = np.broadcast_to(FLAT, (h, w, 3)).copy()
     s = settings
-    if s.bake.enabled and s.bake.path:
-        n = rnm(n, scale_tilt(rgb_to_normals(load_image(s.bake.path, size)), s.bake.strength))
+    bake_p = _resolve_opt_path(s.bake.path, base_dir) if s.bake.enabled else None
+    if bake_p is not None:
+        n = rnm(n, scale_tilt(rgb_to_normals(load_image(bake_p, size)), s.bake.strength))
         report.append(f"bake: {s.bake.path} x{s.bake.strength}")
-    if s.height.enabled and s.height.path:
-        hh = blur(load_image(s.height.path, size, "L") / 255.0, s.height.blur)
+    height_p = _resolve_opt_path(s.height.path, base_dir) if s.height.enabled else None
+    if height_p is not None:
+        hh = blur(load_image(height_p, size, "L") / 255.0, s.height.blur)
         n = rnm(n, height_to_normal(-hh if s.height.invert else hh, s.height.strength * w / 2048))
         report.append(f"height: {s.height.path} x{s.height.strength}")
     if s.diffuse.enabled and diffuse is not None:
@@ -251,15 +262,21 @@ def generate(diffuse: np.ndarray, rm: regions.RegionMap | None, settings: Normal
         n = rnm(n, dn)
         report.append(f"diffuse detail: fine {s.diffuse.fine}, medium {s.diffuse.medium}, large {s.diffuse.large}, "
                       f"strength {s.diffuse.strength}")
-    if s.override.enabled and s.override.path:
-        n = scale_tilt(n, override_factor(load_image(s.override.path, size, "L"), s.override.opacity))
+    override_p = _resolve_opt_path(s.override.path, base_dir) if s.override.enabled else None
+    if override_p is not None:
+        n = scale_tilt(n, override_factor(load_image(override_p, size, "L"), s.override.opacity))
         report.append(f"override: {s.override.path} opacity {s.override.opacity}")
 
     # Per region: strength multiplier per slot, flat where the sheet isn't sampled (skin, unused).
     k = np.zeros((h, w))
     if rm is not None:
         for slot in rm.slots:
-            k[rm.labels == slot.index] = s.region_strength.get(slot.name, 1.0)
+            if slot.name.startswith("id:"):
+                kind = slot.name[3:]
+                strength = s.region_strength.get(slot.name, s.region_strength.get(kind, 1.0))
+            else:
+                strength = s.region_strength.get(slot.name, 1.0)
+            k[rm.labels == slot.index] = strength
         report.append("flattened: skin (nude texture) and unused areas")
         if s.seam_fade > 0:
             k *= np.clip((regions.edge_distance(core, s.seam_fade) - 1) / s.seam_fade, 0, 1) * core + ~core

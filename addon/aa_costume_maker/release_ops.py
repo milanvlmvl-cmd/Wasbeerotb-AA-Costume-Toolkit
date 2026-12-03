@@ -13,12 +13,63 @@ from pathlib import Path
 import bpy
 from bpy.props import BoolProperty, StringProperty
 
-from . import cli_bridge, scene_ops, sync
+from . import cli_bridge, common, diagnostics, material_ops, preflight_ops, scene_ops, sync
 
 
-def _prepare_before_build(context, *, render_missing_icon: bool = False) -> None:
-    """Auto-save active viewport costume mesh (if enabled) and auto-render missing 40x40 icon."""
-    p = context.scene.aacm
+def _find_costume_mesh_for_gender(gender: str, *, allow_untagged: bool = False) -> bpy.types.Object | None:
+    col = bpy.data.collections.get("AA Costume")
+    if col:
+        for obj in col.objects:
+            if obj.type == "MESH" and str(obj.get("aacm_variant", "")).endswith(f"_{gender}"):
+                return obj
+        if allow_untagged:
+            for obj in col.objects:
+                if obj.type == "MESH" and not obj.get("aacm_variant"):
+                    return obj
+    return None
+
+
+def _pick_representative_variant(scene, gender: str):
+    """Pick an enabled variant for `gender` (preferring `nu_<g>`) that has a saved mesh or donor."""
+    p = scene.aacm
+    candidates = [r for r in p.variants if r.enabled and r.gender == gender]
+    candidates.sort(key=lambda r: (0 if r.prefix == f"nu_{gender}" else 1))
+    for r in candidates:
+        mp = common.resolve_project_path(scene, r.mesh) if r.mesh else None
+        if mp is not None and mp.is_file():
+            return r
+    _, refs = common.get_cli_env()
+    for r in candidates:
+        donor = r.donor or "sk_library001"
+        vfolder = scene_ops.variant_folder(r.prefix)
+        pref_t = scene_ops.pick_target_for_variant(scene, r.prefix)
+        for cand_t in (pref_t, "aac35", "1.2"):
+            if (refs / cand_t / vfolder / "costume" / f"{r.prefix}_{donor}" / f"{r.prefix}_{donor}.chr").is_file():
+                return r
+    return None
+
+
+def _prepare_before_build(context, *, render_missing_icon: bool = True) -> None:
+    """Sync template .mtl files, auto-save active viewport mesh, and auto-render missing 40x40 icons."""
+    scene = context.scene
+    p = scene.aacm
+
+    enabled_genders = {
+        row.gender
+        for row in p.variants
+        if row.enabled and row.gender in ("f", "m")
+    }
+    if not enabled_genders:
+        enabled_genders = {p.active_gender if p.active_gender in ("f", "m") else "f"}
+
+    for g in sorted(enabled_genders):
+        try:
+            material_ops.ensure_project_template_mtl(scene, g)
+        except Exception:
+            pass
+
+    # exporter.export_object disables ARMATURE modifiers (exports bind pose even when active_pose != "BIND")
+    # and evaluates AACM_PartsMask cleanly via depsgraph.
     if p.auto_save_mesh_on_build and p.active_variant:
         mesh_obj = scene_ops.find_scene_costume_mesh(p.active_variant)
         if mesh_obj is not None and scene_ops.find_scene_armature() is not None:
@@ -26,13 +77,47 @@ def _prepare_before_build(context, *, render_missing_icon: bool = False) -> None
                 bpy.ops.aacm.export_active_variant(variant=p.active_variant)
             except Exception:
                 pass
+
     if render_missing_icon and p.auto_render_missing_icon:
-        gp = p.gender_f if p.active_gender == "f" else p.gender_m
-        if not gp.icon and scene_ops.find_scene_costume_mesh() is not None:
-            try:
-                bpy.ops.aacm.render_icon()
-            except Exception:
-                pass
+        orig_variant = p.active_variant
+        orig_gender = p.active_gender
+        switched_variant = False
+        try:
+            for g in sorted(enabled_genders):
+                gp = p.gender_f if g == "f" else p.gender_m
+                if gp.icon:
+                    continue
+                allow_untagged = (orig_gender == g) and not switched_variant
+                has_gender_mesh = _find_costume_mesh_for_gender(g, allow_untagged=allow_untagged) is not None
+                if not has_gender_mesh and allow_untagged:
+                    cand = scene_ops.find_scene_costume_mesh()
+                    if cand is not None:
+                        cv = str(cand.get("aacm_variant") or "")
+                        has_gender_mesh = (not cv) or cv.endswith(f"_{g}")
+                if has_gender_mesh:
+                    try:
+                        bpy.ops.aacm.render_icon(gender=g)
+                    except Exception:
+                        pass
+                else:
+                    rep_row = _pick_representative_variant(scene, g)
+                    if rep_row is not None:
+                        try:
+                            if bpy.ops.aacm.load_variant(variant=rep_row.prefix) == {"FINISHED"}:
+                                switched_variant = True
+                                bpy.ops.aacm.render_icon(gender=g, variant=rep_row.prefix)
+                        except Exception:
+                            pass
+        finally:
+            if switched_variant and orig_variant:
+                try:
+                    bpy.ops.aacm.load_variant(variant=orig_variant)
+                except Exception:
+                    pass
+                with sync.suppress_sync():
+                    if orig_gender in ("f", "m"):
+                        p.active_gender = orig_gender
+                    p.active_variant = orig_variant
 
 
 def _resolve_out_dir(scene, override: str = "") -> Path:
@@ -47,13 +132,7 @@ def _resolve_out_dir(scene, override: str = "") -> Path:
 
 
 def _redraw_ui(context) -> None:
-    wm = getattr(context, "window_manager", None)
-    if not wm:
-        return
-    for win in wm.windows:
-        for area in win.screen.areas:
-            if area.type == "VIEW_3D":
-                area.tag_redraw()
+    common.redraw_viewports(context)
 
 
 def _refresh_pak_badge(scene, exe: str = "", pak_path: str = "") -> None:
@@ -65,6 +144,19 @@ def _refresh_pak_badge(scene, exe: str = "", pak_path: str = "") -> None:
     else:
         p.pak_is_patched = False
         p.pak_status_text = "Unknown"
+
+
+def _handle_cli_failure(scene, label: str, data: object, out: str, err: str) -> str:
+    """Populate pre-flight issues on validation failure and return a humanized error message."""
+    if isinstance(data, dict):
+        val = data.get("validation")
+        if isinstance(val, dict) and isinstance(val.get("issues"), list):
+            preflight_ops.populate_issues_from_report(scene, val["issues"])
+        raw_err = str(data.get("error") or err or out or "")
+    else:
+        raw_err = str(err or out or "")
+    human = diagnostics.humanize_cli_error(raw_err)
+    return f"{label} failed: {human}"
 
 
 class _ModalCliQueueMixin:
@@ -102,6 +194,21 @@ class _ModalCliQueueMixin:
         self.report({"INFO"} if ok else {"ERROR"}, summary)
         return {"FINISHED"} if ok else {"CANCELLED"}
 
+    def _run_sync_steps(self, context, steps: list[tuple[str, list[str]]], fail_status: str):
+        p = context.scene.aacm
+        self._results = []
+        for label, args in steps:
+            p.build_progress_msg = label
+            res = cli_bridge.run_aacm(args, executable=self._exe, parse_json=True, timeout=600)
+            self._results.append((label, res.returncode, res.stdout, res.stderr, res.data))
+            if not res.ok or (isinstance(res.data, dict) and res.data.get("ok") is False):
+                msg = _handle_cli_failure(context.scene, label, res.data, res.stdout, res.stderr)
+                p.build_progress_msg = msg
+                p.last_status = fail_status
+                self.report({"ERROR"}, msg)
+                return {"CANCELLED"}
+        return self._on_queue_complete(context)
+
     def modal(self, context, event):
         if event.type != "TIMER":
             return {"PASS_THROUGH"}
@@ -119,8 +226,8 @@ class _ModalCliQueueMixin:
                 data = None
         self._results.append((self._current_label, rc, out, err, data))
         if rc != 0 or (isinstance(data, dict) and data.get("ok") is False):
-            detail = (data or {}).get("error") if isinstance(data, dict) else (err or out).strip()
-            return self._finish_modal(context, False, f"{self._current_label} failed: {detail[:180]}")
+            msg = _handle_cli_failure(context.scene, self._current_label, data, out, err)
+            return self._finish_modal(context, False, msg)
         if self._start_next(context):
             return {"PASS_THROUGH"}
         return self._on_queue_complete(context)
@@ -139,8 +246,7 @@ class AACM_OT_test_on_12(_ModalCliQueueMixin, bpy.types.Operator):
 
     def _build_steps(self, context) -> list[tuple[str, list[str]]]:
         p = context.scene.aacm
-        addon = context.preferences.addons.get(__package__)
-        refs_cfg = addon.preferences.refs_dir if addon else ""
+        _, refs_dir = common.get_cli_env(context)
         rel_dir = _resolve_out_dir(context.scene, self.out_dir) / "1.2"
         skip_lods = bool(self.no_lods or p.fast_test_skip_lods)
         do_db = bool(self.apply_db and not p.textures_meshes_only)
@@ -148,8 +254,8 @@ class AACM_OT_test_on_12(_ModalCliQueueMixin, bpy.types.Operator):
         rel_args = ["release", p.costume_json, "--target", "1.2", "--out", str(rel_dir), "--json"]
         if skip_lods:
             rel_args.append("--no-lods")
-        if refs_cfg:
-            rel_args.extend(["--refs", refs_cfg])
+        if refs_dir.is_dir():
+            rel_args.extend(["--refs", str(refs_dir)])
 
         steps: list[tuple[str, list[str]]] = [("Step 1/2: Building 1.2 meshes & DDS...", rel_args)]
         if self.patch_pak:
@@ -166,13 +272,31 @@ class AACM_OT_test_on_12(_ModalCliQueueMixin, bpy.types.Operator):
         p = context.scene.aacm
         rel_data = self._results[0][4] if self._results else {}
         n_files = rel_data.get("pak_file_count", 0) if isinstance(rel_data, dict) else 0
+        rel_dir = (
+            Path(rel_data["out_dir"])
+            if isinstance(rel_data, dict) and rel_data.get("out_dir")
+            else _resolve_out_dir(context.scene, self.out_dir) / "1.2"
+        )
+        skip_lods = bool(self.no_lods or p.fast_test_skip_lods)
+        lod_label = "LOD0 only" if skip_lods else "LOD0-LOD2"
+
+        p.last_release_dir = str(rel_dir)
+        p.last_build_summary = f"1.2 · {n_files} files packed · {lod_label}"
+
         if self.patch_pak:
             _refresh_pak_badge(context.scene, self._exe, self.pak_path)
             if p.textures_meshes_only or not self.apply_db:
+                p.last_build_restart_hint = (
+                    "Pak updated (DB unchanged) — restart 1.2 client only (server can stay running)"
+                )
                 msg = f"1.2 pak updated ({n_files} files, DB unchanged) — /item add self {p.item_id}"
             else:
+                p.last_build_restart_hint = (
+                    f"DB rows updated — restart your 1.2 server and client, then paste /item add self {p.item_id}"
+                )
                 msg = f"1.2 patched ({n_files} files) — /item add self {p.item_id}"
         else:
+            p.last_build_restart_hint = "1.2 dry-run built (game_pak & DB untouched)"
             msg = f"1.2 built ({n_files} files, dry-run)"
         return self._finish_modal(context, True, msg)
 
@@ -187,24 +311,12 @@ class AACM_OT_test_on_12(_ModalCliQueueMixin, bpy.types.Operator):
 
         _prepare_before_build(context, render_missing_icon=True)
         sync.save_to_json(context.scene)
-        addon = context.preferences.addons.get(__package__)
-        self._exe = addon.preferences.aacm_executable if addon else ""
+        self._exe, _ = common.get_cli_env(context)
         steps = self._build_steps(context)
 
         # Synchronous execution in headless mode (pytest / done-check scripts)
         if bpy.app.background:
-            self._results = []
-            for label, args in steps:
-                p.build_progress_msg = label
-                res = cli_bridge.run_aacm(args, executable=self._exe, parse_json=True, timeout=600)
-                self._results.append((label, res.returncode, res.stdout, res.stderr, res.data))
-                if not res.ok or (isinstance(res.data, dict) and res.data.get("ok") is False):
-                    err = (res.data or {}).get("error") if isinstance(res.data, dict) else (res.stderr or res.stdout)
-                    p.build_progress_msg = f"Failed: {err}"
-                    p.last_status = "1.2 build failed"
-                    self.report({"ERROR"}, f"{label} failed: {err}")
-                    return {"CANCELLED"}
-            return self._on_queue_complete(context)
+            return self._run_sync_steps(context, steps, "1.2 build failed")
 
         # Non-blocking modal execution in interactive Blender GUI
         self._queue = list(steps)
@@ -226,8 +338,7 @@ class AACM_OT_export_release(_ModalCliQueueMixin, bpy.types.Operator):
 
     def _build_steps(self, context) -> list[tuple[str, list[str]]]:
         p = context.scene.aacm
-        addon = context.preferences.addons.get(__package__)
-        refs_cfg = addon.preferences.refs_dir if addon else ""
+        _, refs_dir = common.get_cli_env(context)
         base_out = _resolve_out_dir(context.scene, self.out_dir)
 
         targets = []
@@ -242,8 +353,8 @@ class AACM_OT_export_release(_ModalCliQueueMixin, bpy.types.Operator):
             args = ["release", p.costume_json, "--target", t, "--out", str(t_out), "--json"]
             if self.no_lods:
                 args.append("--no-lods")
-            if refs_cfg:
-                args.extend(["--refs", refs_cfg])
+            if refs_dir.is_dir():
+                args.extend(["--refs", str(refs_dir)])
             steps.append((f"Building {t} release...", args))
             if t == "aac35":
                 steps.append((
@@ -253,10 +364,20 @@ class AACM_OT_export_release(_ModalCliQueueMixin, bpy.types.Operator):
         return steps
 
     def _on_queue_complete(self, context):
+        p = context.scene.aacm
+        base_out = _resolve_out_dir(context.scene, self.out_dir)
         parts = []
         for _, _, _, _, data in self._results:
             if isinstance(data, dict) and "target" in data and "pak_file_count" in data:
                 parts.append(f"{data['target']}:{data['pak_file_count']}")
+        lod_label = "LOD0 only" if self.no_lods else "LOD0-LOD2"
+
+        p.last_release_dir = str(base_out)
+        p.last_build_summary = (
+            f"{', '.join(parts)} files · {lod_label}" if parts else f"Release exported · {lod_label}"
+        )
+        p.last_build_restart_hint = "Release exported — check report.md in output folder"
+
         summary = f"Exported ({', '.join(parts)})" if parts else "Exported release"
         return self._finish_modal(context, True, summary)
 
@@ -272,25 +393,13 @@ class AACM_OT_export_release(_ModalCliQueueMixin, bpy.types.Operator):
             self.report({"ERROR"}, "Enable at least one target (1.2 or AAClassic 3.5)")
             return {"CANCELLED"}
 
-        _prepare_before_build(context, render_missing_icon=False)
+        _prepare_before_build(context, render_missing_icon=True)
         sync.save_to_json(context.scene)
-        addon = context.preferences.addons.get(__package__)
-        self._exe = addon.preferences.aacm_executable if addon else ""
+        self._exe, _ = common.get_cli_env(context)
         steps = self._build_steps(context)
 
         if bpy.app.background:
-            self._results = []
-            for label, args in steps:
-                p.build_progress_msg = label
-                res = cli_bridge.run_aacm(args, executable=self._exe, parse_json=True, timeout=600)
-                self._results.append((label, res.returncode, res.stdout, res.stderr, res.data))
-                if not res.ok or (isinstance(res.data, dict) and res.data.get("ok") is False):
-                    err = (res.data or {}).get("error") if isinstance(res.data, dict) else (res.stderr or res.stdout)
-                    p.build_progress_msg = f"Failed: {err}"
-                    p.last_status = "Export failed"
-                    self.report({"ERROR"}, f"{label} failed: {err}")
-                    return {"CANCELLED"}
-            return self._on_queue_complete(context)
+            return self._run_sync_steps(context, steps, "Export failed")
 
         self._queue = list(steps)
         self._results = []
@@ -311,12 +420,11 @@ class AACM_OT_restore_12(bpy.types.Operator):
 
     def execute(self, context):
         p = context.scene.aacm
-        addon = context.preferences.addons.get(__package__)
-        exe = addon.preferences.aacm_executable if addon else ""
+        exe, _ = common.get_cli_env(context)
         res = cli_bridge.restore_12(restore_db=self.restore_db, pak_path=self.pak_path, executable=exe)
         if not res.ok or not res.data or not res.data.get("ok"):
-            err = (res.data or {}).get("error") if isinstance(res.data, dict) else (res.stderr or res.stdout)
-            self.report({"ERROR"}, f"Restore 1.2 failed: {err}")
+            raw = (res.data or {}).get("error") if isinstance(res.data, dict) else (res.stderr or res.stdout)
+            self.report({"ERROR"}, f"Restore 1.2 failed: {diagnostics.humanize_cli_error(str(raw or ''))}")
             return {"CANCELLED"}
         _refresh_pak_badge(context.scene, exe, self.pak_path)
         p.build_progress_msg = "1.2 pak & DB restored"
@@ -331,8 +439,7 @@ class AACM_OT_refresh_pak_status(bpy.types.Operator):
     bl_description = "Check whether 1.2 game_pak is stock or journal-patched"
 
     def execute(self, context):
-        addon = context.preferences.addons.get(__package__)
-        exe = addon.preferences.aacm_executable if addon else ""
+        exe, _ = common.get_cli_env(context)
         _refresh_pak_badge(context.scene, exe)
         self.report({"INFO"}, f"1.2 game_pak: {context.scene.aacm.pak_status_text}")
         return {"FINISHED"}
@@ -351,10 +458,28 @@ class AACM_OT_copy_spawn_cmd(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class AACM_OT_open_release_folder(bpy.types.Operator):
+    bl_idname = "aacm.open_release_folder"
+    bl_label = "Open Release Folder"
+    bl_description = "Open the last build or release output folder in the file browser"
+
+    def execute(self, context):
+        p = context.scene.aacm
+        target_dir = Path(p.last_release_dir) if p.last_release_dir else _resolve_out_dir(context.scene)
+        if not target_dir.exists() and target_dir.parent.exists():
+            target_dir = target_dir.parent
+        if not target_dir.exists():
+            self.report({"WARNING"}, f"Release folder does not exist yet: {target_dir}")
+            return {"CANCELLED"}
+        bpy.ops.wm.path_open(filepath=str(target_dir))
+        return {"FINISHED"}
+
+
 CLASSES = (
     AACM_OT_test_on_12,
     AACM_OT_export_release,
     AACM_OT_restore_12,
     AACM_OT_refresh_pak_status,
     AACM_OT_copy_spawn_cmd,
+    AACM_OT_open_release_folder,
 )

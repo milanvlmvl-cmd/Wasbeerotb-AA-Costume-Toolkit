@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
+import re
+import time
 from pathlib import Path
 
 import bpy
 from bpy.props import BoolProperty, StringProperty
 
-from . import cli_bridge, material_ops, scene_ops, sync, variant_ops
+from . import cli_bridge, common, diagnostics, material_ops, scene_ops, sync, workspace_ops
 
 DONOR_HEELS: dict[str, dict[str, float]] = {
     "sk_library001": {
@@ -16,9 +19,6 @@ DONOR_HEELS: dict[str, dict[str, float]] = {
         "dw_f": 0.04, "dw_m": 0.02, "wa_f": 0.06, "wa_m": 0.02,
     },
 }
-
-# Optional fallback directory configured via `icons_dir` in aacm.local.json.
-DEFAULT_ICONS_DIR: Path | None = None
 
 
 def _find_donor_dir(refs: Path, vfolder: str, prefix: str, donor: str, preferred_targets: tuple[str, ...]) -> tuple[Path | None, str]:
@@ -44,7 +44,7 @@ def autofill_from_donor(
     """Auto-fill heels, detail flags, type/skin_kind IDs, single-gender enablement, .mtl, slots, analyzed material sliders, icons, and meshes."""
     p = scene.aacm
     sync.ensure_variant_rows(p)
-    refs = refs_dir or cli_bridge.find_refs_dir()
+    refs = refs_dir or common.get_cli_env()[1]
 
     # Fetch full auto-config metadata (DB display_name/heels/detail/type_id/skin_kind_id + geometric heels + analyzed _sp/_ddn)
     meta = dict(metadata_override) if metadata_override else {}
@@ -74,18 +74,30 @@ def autofill_from_donor(
         if donor_dir is None:
             continue
         mtl_p = donor_dir / f"nu_{g}_{donor}.mtl"
-        df_p = donor_dir / f"nu_{g}_{donor}_df.dds"
+        resolved_g = (meta.get("resolved_textures") or {}).get(g, {})
+        df_cand = resolved_g.get("diffuse") if isinstance(resolved_g, dict) else None
+        df_p = Path(df_cand) if df_cand else None
+        if (df_p is None or not df_p.is_file()) and mtl_p.is_file():
+            try:
+                cli_bridge.ensure_aacm_importable()
+                from aacm import donors
+                tex = donors.resolve_mtl_textures(mtl_p, refs, used_t)
+                df_p = tex.get("diffuse")
+            except Exception:
+                df_p = None
+        if df_p is None or not df_p.is_file():
+            df_p = donor_dir / f"nu_{g}_{donor}_df.dds"
         icon_candidates = [
             refs / used_t / "game/ui/icon/costume_set" / f"nu_{g}_{donor}.dds",
         ]
-        icons_cfg = cli_bridge.find_icons_dir() or DEFAULT_ICONS_DIR
+        icons_cfg = cli_bridge.find_icons_dir(executable, str(refs))
         if icons_cfg is not None:
             icon_candidates.append(icons_cfg / f"nu_{g}_{donor}.dds")
         icon_p = next((c for c in icon_candidates if c.is_file()), None)
 
         with sync.suppress_sync():
             if mtl_p.is_file():
-                gp.template_mtl = variant_ops.make_relative_to_project(scene, mtl_p)
+                gp.template_mtl = common.make_relative_to_project(scene, mtl_p)
                 material_ops.load_slots_from_mtl_file(gp, mtl_p)
                 filled_genders.append(g)
                 # Apply auto-analyzed normal & specular sliders from donor's original _ddn/_sp
@@ -106,11 +118,12 @@ def autofill_from_donor(
                         if "normal_strength" in rec:
                             slot.normal_strength = float(rec["normal_strength"])
             if df_p.is_file() and (overwrite_diffuse or not gp.diffuse):
-                gp.diffuse = variant_ops.make_relative_to_project(scene, df_p)
+                gp.diffuse = common.make_relative_to_project(scene, df_p)
             if icon_p is not None and (overwrite_diffuse or not gp.icon):
-                gp.icon = variant_ops.make_relative_to_project(scene, icon_p)
+                gp.icon = common.make_relative_to_project(scene, icon_p)
 
     filled_variants = 0
+    detail_rev = {0xE000: "0xE000", 0xF000: "0xF000", 0xE800: "0xE800"}
     with sync.suppress_sync():
         for row in p.variants:
             pref_t = "aac35" if (donor_target == "aac35" or not row.in_12) else scene_ops.pick_target_for_variant(scene, row.prefix)
@@ -123,9 +136,10 @@ def autofill_from_donor(
                 row.heel_offset_height = heels[row.prefix]
             if row.prefix in details:
                 row.detail = details[row.prefix]
+                row.detail_preset = detail_rev.get(int(row.detail), "CUSTOM")
             if populate_meshes and chr_p and chr_p.is_file():
                 if overwrite_meshes or not row.mesh:
-                    row.mesh = variant_ops.make_relative_to_project(scene, chr_p)
+                    row.mesh = common.make_relative_to_project(scene, chr_p)
                 row.enabled = row.in_12 or p.target_aac35
                 if row.enabled:
                     row.status = "ready"
@@ -166,9 +180,12 @@ class AACM_UL_donors(bpy.types.UIList):
 
         row = layout.row(align=True)
         icon_id = 0
+        icon_p = None
         if item.cached:
-            icon_p = live_preview.find_donor_icon_path(item.code)
-            icon_id = live_preview.get_image_icon_id(icon_p)
+            _, refs = common.get_cli_env(context)
+            icon_p = live_preview.find_donor_icon_path(item.code, refs_dir=refs)
+            if icon_p is not None:
+                icon_id = live_preview.get_image_icon_id(icon_p)
         if icon_id:
             row.label(text="", icon_value=icon_id)
         else:
@@ -189,10 +206,9 @@ class AACM_OT_refresh_donors(bpy.types.Operator):
 
     def execute(self, context):
         p = context.scene.aacm
-        addon = context.preferences.addons.get(__package__)
-        exe = addon.preferences.aacm_executable if addon else ""
-        refs_cfg = addon.preferences.refs_dir if addon else ""
-        res = cli_bridge.donors_list(self.target, refresh=self.force_rescan, refs_dir=refs_cfg, executable=exe)
+        exe, refs = common.get_cli_env(context)
+        refs_arg = str(refs) if refs.is_dir() else ""
+        res = cli_bridge.donors_list(self.target, refresh=self.force_rescan, refs_dir=refs_arg, executable=exe)
         if not res.ok or not isinstance(res.data, dict) or not res.data.get("ok"):
             err = (res.data or {}).get("error") if isinstance(res.data, dict) else (res.stderr or res.stdout)
             self.report({"ERROR"}, f"Failed to load donor list: {err}")
@@ -239,13 +255,12 @@ class AACM_OT_use_selected_donor(bpy.types.Operator):
             if item is not None:
                 target_src = item.target_src or "aac35"
 
-        addon = context.preferences.addons.get(__package__)
-        exe = addon.preferences.aacm_executable if addon else ""
-        refs_cfg = addon.preferences.refs_dir if addon else ""
+        exe, refs = common.get_cli_env(context)
+        refs_arg = str(refs) if refs.is_dir() else ""
 
         metadata_override = None
         if item is None or not item.cached:
-            eres = cli_bridge.donors_extract(code, target_src, refs_dir=refs_cfg, executable=exe)
+            eres = cli_bridge.donors_extract(code, target_src, refs_dir=refs_arg, executable=exe)
             if not eres.ok or not isinstance(eres.data, dict) or not eres.data.get("ok"):
                 err = (eres.data or {}).get("error") if isinstance(eres.data, dict) else (eres.stderr or eres.stdout)
                 self.report({"ERROR"}, f"Donor extraction failed: {err}")
@@ -254,7 +269,6 @@ class AACM_OT_use_selected_donor(bpy.types.Operator):
             if item is not None:
                 item.cached = True
 
-        refs = cli_bridge.find_refs_dir(refs_cfg)
         info = autofill_from_donor(
             context.scene,
             code,
@@ -266,10 +280,275 @@ class AACM_OT_use_selected_donor(bpy.types.Operator):
             overwrite_diffuse=self.overwrite_existing,
             overwrite_meshes=self.overwrite_existing,
         )
+        if not getattr(bpy.app, "background", False) or scene_ops.find_scene_costume_mesh() is not None:
+            cur_v = p.active_variant
+            chosen = next((v.prefix for v in p.variants if v.prefix == cur_v and v.enabled), None)
+            if chosen is None:
+                chosen = next((v.prefix for v in p.variants if v.prefix == f"nu_{p.active_gender or 'f'}" and v.enabled), None)
+            if chosen is None:
+                chosen = next((v.prefix for v in p.variants if v.enabled), None)
+            if chosen:
+                try:
+                    bpy.ops.aacm.load_variant(variant=chosen)
+                except Exception:
+                    pass
         self.report(
             {"INFO"},
             f"Loaded donor '{code}' ({info['filled_variants']} variants, {len(info['filled_genders'])} genders)",
         )
+        return {"FINISHED"}
+
+
+class AACM_OT_studio_load_donor(bpy.types.Operator):
+    bl_idname = "aacm.studio_load_donor"
+    bl_label = "Load Selected Costume"
+    bl_description = (
+        "Auto-create project if needed, extract donor non-blockingly with progress, "
+        "load 3D model, scan Mesh Parts, and apply live ArcheAge preview"
+    )
+
+    code: StringProperty(name="Donor Code", default="")
+    create_new_project_if_different: BoolProperty(name="New Project for Different Donor", default=True)
+
+    _timer = None
+    _proc = None
+    _step: int = 0
+    _donor_code: str = ""
+    _target_src: str = "aac35"
+    _meta: dict | None = None
+    _start_t: float = 0.0
+
+    def _cleanup_modal(self, context) -> None:
+        wm = context.window_manager
+        if self._timer is not None:
+            try:
+                wm.event_timer_remove(self._timer)
+            except Exception:
+                pass
+            self._timer = None
+        try:
+            wm.progress_end()
+        except Exception:
+            pass
+        self._proc = None
+        context.scene.aacm.busy_active = False
+
+    def _ensure_project_exists(self, context, code: str, display_name: str = "") -> None:
+        p = context.scene.aacm
+        base_root = (Path.home() / "AA_Costumes").resolve()
+        if p.costume_json and Path(p.costume_json).is_file():
+            cur_proj = Path(p.costume_json).resolve()
+            in_aa_costumes = cur_proj.is_relative_to(base_root)
+            different_donor = any(v.donor and v.donor != code for v in p.variants)
+            if not (self.create_new_project_if_different and in_aa_costumes and different_donor):
+                return
+
+        slug = re.sub(r"[^a-z0-9]+", "_", (display_name or code).lower()).strip("_") or code
+        proj_dir = base_root / f"{slug}_custom"
+        idx = 1
+        while (proj_dir / "costume.json").is_file():
+            idx += 1
+            proj_dir = base_root / f"{slug}_custom_{idx}"
+        exe, _ = common.get_cli_env(context)
+        custom_code = f"sk_{slug[:18]}001" if not slug.startswith("sk_") else f"{slug}_mod"
+        res = cli_bridge.project_init(
+            proj_dir,
+            code=custom_code,
+            name=f"{display_name or code} (Custom)",
+            description="Modified in AA Costume Studio",
+            targets=["1.2", "aac35"],
+            donor=code,
+            executable=exe,
+        )
+        if res.ok and res.data:
+            sync.load_from_json(context.scene, res.data["costume_json"])
+            nid = cli_bridge.next_id(executable=exe)
+            if nid.ok and isinstance(nid.data, dict) and nid.data.get("ok"):
+                with sync.suppress_sync():
+                    p.item_id = int(nid.data["item_id"])
+                    p.armor_asset_id = int(nid.data["armor_asset_id"])
+                    p.icon_id_f = int(nid.data["icon_id_f"])
+                    p.icon_id_m = int(nid.data["icon_id_m"])
+                    p.item_asset_id_start = int(nid.data["item_asset_id_start"])
+                sync.save_to_json(context.scene)
+
+    def _finish_load(self, context) -> None:
+        scene = context.scene
+        p = scene.aacm
+        exe, refs = common.get_cli_env(context)
+        meta = self._meta or {}
+        self._ensure_project_exists(context, self._donor_code, meta.get("display_name", ""))
+        autofill_from_donor(
+            scene,
+            self._donor_code,
+            refs_dir=refs,
+            donor_target=self._target_src,
+            metadata_override=meta if meta.get("ok") else None,
+            executable=exe,
+            populate_meshes=True,
+            overwrite_diffuse=True,
+            overwrite_meshes=True,
+        )
+        # Pick best starting variant (nu_f if enabled, else nu_m, else first enabled)
+        has_f = any(v.enabled and v.gender == "f" for v in p.variants)
+        has_m = any(v.enabled and v.gender == "m" for v in p.variants)
+        chosen = None
+        if has_f:
+            chosen = next((v.prefix for v in p.variants if v.prefix == "nu_f" and v.enabled), None)
+        if chosen is None and has_m:
+            chosen = next((v.prefix for v in p.variants if v.prefix == "nu_m" and v.enabled), None)
+        if chosen is None:
+            chosen = next((v.prefix for v in p.variants if v.enabled), "nu_f")
+        with sync.suppress_sync():
+            p.active_variant = chosen
+            for idx, v in enumerate(p.variants):
+                if v.prefix == chosen:
+                    p.active_variant_index = idx
+                    p.active_gender = v.gender
+                    break
+        bpy.ops.aacm.load_variant(variant=chosen)
+        workspace_ops.activate_studio_workspace(context, simplify_layout=bool(p.simplify_blender_ui))
+        if not getattr(bpy.app, "background", False):
+            from . import live_preview
+
+            live_preview.schedule_live_preview(scene, delay=0.1)
+
+    def execute(self, context):
+        p = context.scene.aacm
+        code = self.code.strip()
+        item = None
+        if not code:
+            if 0 <= p.active_donor_index < len(p.donors):
+                item = p.donors[p.active_donor_index]
+                code = item.code
+                self._target_src = item.target_src or "aac35"
+            else:
+                self.report({"ERROR"}, "Select a costume from the Donor Browser first")
+                return {"CANCELLED"}
+        else:
+            item = next((d for d in p.donors if d.code == code), None)
+            if item is not None:
+                self._target_src = item.target_src or "aac35"
+        self._donor_code = code
+        self._meta = None
+
+        exe, refs = common.get_cli_env(context)
+        refs_arg = str(refs) if refs.is_dir() else ""
+
+        if getattr(bpy.app, "background", False):
+            if item is None or not item.cached:
+                ext = cli_bridge.donors_extract(code, self._target_src, refs_dir=refs_arg, executable=exe)
+                if not ext.ok or (isinstance(ext.data, dict) and ext.data.get("ok") is False):
+                    raw_err = ext.data.get("error") if isinstance(ext.data, dict) else (ext.stderr or ext.stdout)
+                    self.report({"ERROR"}, diagnostics.humanize_cli_error(str(raw_err or "")))
+                    return {"CANCELLED"}
+                if item is not None:
+                    item.cached = True
+                if isinstance(ext.data, dict) and isinstance(ext.data.get("metadata"), dict) and ext.data["metadata"].get("ok"):
+                    self._meta = ext.data["metadata"]
+            if self._meta is None:
+                mres = cli_bridge.donors_metadata(code, self._target_src, refs_dir=refs_arg, executable=exe)
+                self._meta = mres.data if (mres.ok and isinstance(mres.data, dict)) else {}
+            self._finish_load(context)
+            return {"FINISHED"}
+
+        # Interactive non-blocking modal flow
+        p.busy_active = True
+        self._start_t = time.monotonic()
+        if item is not None and item.cached:
+            self._step = 2
+            p.busy_label = f"Step 1/2: Analyzing heels & materials for {code}..."
+            p.busy_progress = 0.5
+            args = ["donors", "metadata", code, "--target", self._target_src, "--json"]
+        else:
+            self._step = 1
+            p.busy_label = f"Step 1/3: Extracting {code} from game_pak..."
+            p.busy_progress = 0.2
+            args = ["donors", "extract", code, "--target", self._target_src, "--json"]
+        if refs_arg:
+            args.extend(["--refs", refs_arg])
+        self._proc = cli_bridge.spawn_aacm(args, executable=exe)
+        common.redraw_viewports(context)
+
+        wm = context.window_manager
+        wm.progress_begin(0, 100)
+        self._timer = wm.event_timer_add(0.15, window=context.window)
+        wm.modal_handler_add(self)
+        return {"RUNNING_MODAL"}
+
+    def modal(self, context, event):
+        if event.type != "TIMER":
+            return {"PASS_THROUGH"}
+        p = context.scene.aacm
+        wm = context.window_manager
+        if self._proc is None:
+            self._cleanup_modal(context)
+            common.redraw_viewports(context)
+            return {"CANCELLED"}
+        rc = self._proc.poll()
+        if rc is None:
+            elapsed = int(time.monotonic() - self._start_t)
+            base_prog = 0.25 if self._step == 1 else 0.65
+            p.busy_progress = min(base_prog + 0.25, base_prog + elapsed * 0.02)
+            wm.progress_update(int(p.busy_progress * 100))
+            common.redraw_viewports(context)
+            return {"PASS_THROUGH"}
+
+        out, err = self._proc.communicate()
+        edata = {}
+        if out.strip():
+            try:
+                parsed = json.loads(out)
+                if isinstance(parsed, dict):
+                    edata = parsed
+            except Exception:
+                edata = {}
+
+        if rc != 0 or edata.get("ok") is False:
+            self._cleanup_modal(context)
+            p.last_status = diagnostics.humanize_cli_error(str(edata.get("error") or err or out))
+            self.report({"ERROR"}, p.last_status)
+            common.redraw_viewports(context)
+            return {"CANCELLED"}
+
+        if self._step == 1:
+            item = next((d for d in p.donors if d.code == self._donor_code), None)
+            if item is not None:
+                item.cached = True
+            meta_cand = edata.get("metadata")
+            if isinstance(meta_cand, dict) and meta_cand.get("ok"):
+                self._meta = meta_cand
+            else:
+                # Move to Step 2: metadata & material analysis
+                self._step = 2
+                exe, refs = common.get_cli_env(context)
+                p.busy_label = f"Step 2/3: Analyzing heels & materials for {self._donor_code}..."
+                p.busy_progress = 0.6
+                args = ["donors", "metadata", self._donor_code, "--target", self._target_src, "--json"]
+                if refs.is_dir():
+                    args.extend(["--refs", str(refs)])
+                self._proc = cli_bridge.spawn_aacm(args, executable=exe)
+                common.redraw_viewports(context)
+                return {"PASS_THROUGH"}
+        else:
+            self._meta = edata
+
+        p.busy_label = "Step 3/3: Loading 3D costume & scanning parts..."
+        p.busy_progress = 0.9
+        common.redraw_viewports(context)
+        try:
+            self._finish_load(context)
+        except Exception as exc:
+            self._cleanup_modal(context)
+            p.last_status = diagnostics.humanize_cli_error(str(exc))
+            self.report({"ERROR"}, p.last_status)
+            common.redraw_viewports(context)
+            return {"CANCELLED"}
+
+        self._cleanup_modal(context)
+        p.busy_progress = 1.0
+        common.redraw_viewports(context)
+        self.report({"INFO"}, f"Loaded {self._donor_code} — ready to edit!")
         return {"FINISHED"}
 
 
@@ -282,10 +561,7 @@ class AACM_OT_start_from_donor(bpy.types.Operator):
     populate_meshes: BoolProperty(name="Use Donor Meshes as Starting Point", default=True)
 
     def execute(self, context):
-        addon = context.preferences.addons.get(__package__)
-        exe = addon.preferences.aacm_executable if addon else ""
-        refs_cfg = addon.preferences.refs_dir if addon else ""
-        refs = cli_bridge.find_refs_dir(refs_cfg)
+        exe, refs = common.get_cli_env(context)
         info = autofill_from_donor(
             context.scene,
             self.donor,
@@ -293,6 +569,16 @@ class AACM_OT_start_from_donor(bpy.types.Operator):
             executable=exe,
             populate_meshes=self.populate_meshes,
         )
+        p = context.scene.aacm
+        if not getattr(bpy.app, "background", False) or scene_ops.find_scene_costume_mesh() is not None:
+            chosen = next((v.prefix for v in p.variants if v.prefix == p.active_variant and v.enabled), None)
+            if chosen is None:
+                chosen = next((v.prefix for v in p.variants if v.enabled), None)
+            if chosen:
+                try:
+                    bpy.ops.aacm.load_variant(variant=chosen)
+                except Exception:
+                    pass
         self.report(
             {"INFO"},
             f"Auto-filled {info['filled_variants']} variants and {len(info['filled_genders'])} genders from {info['donor']}",
@@ -304,5 +590,6 @@ CLASSES = (
     AACM_UL_donors,
     AACM_OT_refresh_donors,
     AACM_OT_use_selected_donor,
+    AACM_OT_studio_load_donor,
     AACM_OT_start_from_donor,
 )

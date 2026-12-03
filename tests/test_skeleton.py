@@ -119,3 +119,62 @@ def test_set_influences_normalises_and_updates_mapping(donor, base):
     assert donor.check() == []
     with pytest.raises(SkeletonError, match="no weight"):
         set_influences(donor, np.array([2]), np.zeros((1, 4)), np.zeros((1, 4)))
+
+
+def test_add_bones_rebuilds_compiled_physical_bones():
+    import struct
+
+    el_variant = "game/objects/characters/elf/female"
+    el_chr = CostumeChr.read_file(ref(f"{el_variant}/costume/el_f_sk_library001/el_f_sk_library001.chr"))
+    el_base = CostumeChr(ChunkFile.read_file(ref(f"{el_variant}/nude/el_f_base.chr"))).bones
+    assert el_chr.cf.by_type("CompiledPhysicalBones")
+    assert el_chr.cf.by_type("CompiledPhysicalProxies")
+
+    pb_before = el_chr.cf.by_type("CompiledPhysicalBones")[0].body
+    n_before = len(el_chr.bones.names)
+    assert len(pb_before) == 32 + n_before * 152
+
+    # Record existing phys_geom chunk IDs by controller_id
+    old_phys_by_cid = {}
+    for i in range(n_before):
+        off = 32 + i * 152
+        _, _, _, cid = struct.unpack_from("<iiiI", pb_before, off)
+        old_phys_by_cid[cid] = pb_before[off + 16 : off + 152]
+
+    # Pick a bone present in base but missing from donor
+    missing = next(n for n in el_base.names if n not in el_chr.bones.names)
+    added, remap = add_bones(el_chr, el_base, [missing])
+    assert missing in added
+    assert el_chr.check() == []
+
+    pb_after = el_chr.cf.by_type("CompiledPhysicalBones")[0].body
+    n_after = len(el_chr.bones.names)
+    assert n_after == n_before + len(added)
+    assert len(pb_after) == 32 + n_after * 152
+
+    # Verify DFS BoneID/ParentID/ControllerID integrity and preserved physics data
+    cb_cids = [int(c) for c in el_chr.bones.bones["controller_id"]]
+    cb_parents = el_chr.bones.parents
+    cid_to_parent_cid = {
+        cb_cids[i]: (cb_cids[cb_parents[i]] if cb_parents[i] is not None else None)
+        for i in range(n_after)
+    }
+    pb_cids = []
+    pb_pids = []
+    for i in range(n_after):
+        off = 32 + i * 152
+        bid, pid, _, cid = struct.unpack_from("<iiiI", pb_after, off)
+        assert bid == i
+        pb_cids.append(cid)
+        pb_pids.append(pid)
+        tail = pb_after[off + 16 : off + 152]
+        if cid in old_phys_by_cid:
+            assert tail == old_phys_by_cid[cid]
+        else:
+            pg, flags = struct.unpack_from("<ii", tail, 32)
+            assert (pg, flags) == (-1, -1)
+    assert set(pb_cids) == set(cb_cids)
+    for i in range(n_after):
+        expected_pcid = cid_to_parent_cid[pb_cids[i]]
+        actual_pcid = pb_cids[pb_pids[i]] if pb_pids[i] >= 0 else None
+        assert actual_pcid == expected_pcid

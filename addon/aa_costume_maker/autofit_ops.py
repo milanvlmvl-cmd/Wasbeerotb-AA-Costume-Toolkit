@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Any
 
@@ -9,7 +10,7 @@ import bpy
 import numpy as np
 from bpy.props import StringProperty
 
-from . import cli_bridge, scene_ops, sync, variant_ops
+from . import cli_bridge, common, scene_ops, sync
 
 
 def _parse_variant(variant: str) -> tuple[str, str]:
@@ -323,7 +324,14 @@ class AACM_OT_autofit_same_gender(bpy.types.Operator):
             return {"CANCELLED"}
 
         gender = p.active_gender or (p.active_variant.split("_", 1)[1] if "_" in p.active_variant else "f")
-        src_v = self.source_variant.strip() or f"nu_{gender}"
+        src_v = self.source_variant.strip()
+        if not src_v:
+            active_cos = scene_ops.find_scene_costume_mesh()
+            active_v = str(active_cos.get("aacm_variant", "")) if active_cos is not None else ""
+            if active_v and "_" in active_v and active_v.endswith(f"_{gender}"):
+                src_v = active_v
+            else:
+                src_v = f"nu_{gender}"
         try:
             _, src_gender = _parse_variant(src_v)
         except ValueError as exc:
@@ -354,9 +362,21 @@ class AACM_OT_autofit_same_gender(bpy.types.Operator):
                 self.report({"ERROR"}, "Decision D7: Auto-Fit is only allowed within the same gender")
                 return {"CANCELLED"}
 
+        # If a costume mesh for src_v is loaded in the viewport, export it first so hidden parts/edits propagate
+        cos_col = bpy.data.collections.get("AA Costume")
+        has_loaded_src = bool(
+            cos_col and any(o.type == "MESH" and o.get("aacm_variant") == src_v for o in cos_col.objects)
+        )
+        if has_loaded_src and scene_ops.find_scene_armature() is not None:
+            try:
+                bpy.ops.aacm.export_active_variant(variant=src_v)
+            except Exception as exc:
+                self.report({"ERROR"}, f"Failed to export active {src_v} mesh before auto-fit: {exc}")
+                return {"CANCELLED"}
+
         proj_dir = Path(p.costume_json).resolve().parent
         src_row = next((r for r in p.variants if r.prefix == src_v), None)
-        src_mesh_p = variant_ops.resolve_project_path(context.scene, src_row.mesh) if (src_row and src_row.mesh) else None
+        src_mesh_p = common.resolve_project_path(context.scene, src_row.mesh) if (src_row and src_row.mesh) else None
         if not (src_mesh_p and src_mesh_p.is_file()):
             fallback_npz = proj_dir / "meshes" / f"{src_v}.npz"
             if fallback_npz.is_file():
@@ -365,10 +385,14 @@ class AACM_OT_autofit_same_gender(bpy.types.Operator):
             self.report({"ERROR"}, f"Source variant {src_v} has no saved mesh file yet")
             return {"CANCELLED"}
 
-        addon = context.preferences.addons.get(__package__)
-        refs_cfg = addon.preferences.refs_dir if addon else ""
-        refs = cli_bridge.find_refs_dir(refs_cfg)
+        _, refs = common.get_cli_env(context)
         base_target = "1.2" if p.target_12 else "aac35"
+        recalc_heels = bool(p.autofit_recalc_heels)
+        gp = p.gender_f if src_gender == "f" else p.gender_m
+        cut_slot_indices = {i for i, s in enumerate(gp.slots) if common.is_cut_slot(slot=s)}
+        if recalc_heels:
+            cli_bridge.ensure_aacm_importable()
+            from aacm.chr import CostumeChr
 
         fitted: list[str] = []
         for dst_v in targets:
@@ -393,8 +417,43 @@ class AACM_OT_autofit_same_gender(bpy.types.Operator):
             row = next((r for r in p.variants if r.prefix == dst_v), None)
             if row is not None:
                 with sync.suppress_sync():
-                    row.mesh = variant_ops.make_relative_to_project(context.scene, out_npz)
+                    row.mesh = common.make_relative_to_project(context.scene, out_npz)
                     row.status = "ready"
+                    row.mesh_mtime = time.time()
+                    if recalc_heels:
+                        dst_race = dst_v.split("_", 1)[0]
+                        dst_target = _target_for_race(dst_race, base_target)
+                        nude_chr_p = (
+                            refs
+                            / dst_target
+                            / scene_ops.variant_folder(dst_v)
+                            / "nude"
+                            / f"{dst_v}_nude.chr"
+                        )
+                        if not nude_chr_p.is_file() and dst_target != "1.2":
+                            nude_chr_p = (
+                                refs
+                                / "1.2"
+                                / scene_ops.variant_folder(dst_v)
+                                / "nude"
+                                / f"{dst_v}_nude.chr"
+                            )
+                        if nude_chr_p.is_file():
+                            nude_min_z = float(CostumeChr.read_file(nude_chr_p).positions[:, 2].min())
+                            mat_cuts = set(cut_slot_indices)
+                            for i, mname in enumerate(out_mesh.material_names):
+                                if i >= len(gp.slots) and mname.lower() == "cut":
+                                    mat_cuts.add(i)
+                            if mat_cuts and len(out_mesh.triangles):
+                                keep_tris = ~np.isin(out_mesh.tri_material, list(mat_cuts))
+                                if keep_tris.any():
+                                    vert_ids = out_mesh.rv_vertex[out_mesh.triangles[keep_tris].ravel()]
+                                    cos_min_z = float(out_mesh.positions[vert_ids, 2].min())
+                                else:
+                                    cos_min_z = float(out_mesh.positions[:, 2].min())
+                            else:
+                                cos_min_z = float(out_mesh.positions[:, 2].min())
+                            row.heel_offset_height = round(max(0.0, min(0.25, nude_min_z - cos_min_z)), 3)
             fitted.append(dst_v)
 
         sync.save_to_json(context.scene)
@@ -426,12 +485,18 @@ class AACM_OT_batch_export_variants(bpy.types.Operator):
             self.report({"ERROR"}, "No variant MESH objects with 'aacm_variant' found in 'AA Costume'")
             return {"CANCELLED"}
 
+        seen_variants: set[str] = set()
+        for obj in targets:
+            v = str(obj["aacm_variant"])
+            if v in seen_variants:
+                self.report({"ERROR"}, f"Multiple unjoined meshes share variant '{v}' — click 'Join Meshes' first")
+                return {"CANCELLED"}
+            seen_variants.add(v)
+
         cli_bridge.ensure_aacm_importable()
         from aacm.blender.exporter import export_object
 
-        addon = context.preferences.addons.get(__package__)
-        refs_cfg = addon.preferences.refs_dir if addon else ""
-        refs = cli_bridge.find_refs_dir(refs_cfg)
+        _, refs = common.get_cli_env(context)
         proj_dir = Path(p.costume_json).resolve().parent
 
         exported: list[str] = []
@@ -452,7 +517,7 @@ class AACM_OT_batch_export_variants(bpy.types.Operator):
             row = next((r for r in p.variants if r.prefix == v), None)
             if row is not None:
                 with sync.suppress_sync():
-                    row.mesh = variant_ops.make_relative_to_project(context.scene, out_npz)
+                    row.mesh = common.make_relative_to_project(context.scene, out_npz)
                     row.status = "ready"
             exported.append(v)
 

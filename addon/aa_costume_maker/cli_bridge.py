@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -48,43 +50,103 @@ def find_aacm_executable(configured: str = "") -> str:
     return "aacm"
 
 
-def find_icons_dir() -> Path | None:
-    """Resolve optional fallback icons directory from aacm.local.json."""
-    local_cfg = DEFAULT_REPO_ROOT / "aacm.local.json"
-    if local_cfg.is_file():
+def find_tool_root(configured_exe: str = "", configured_refs: str = "") -> Path:
+    """Locate the directory containing `aacm.local.json` and/or repo files (works for zip installs)."""
+    if (DEFAULT_REPO_ROOT / "pyproject.toml").is_file() or (DEFAULT_REPO_ROOT / "src" / "aacm").is_dir():
+        return DEFAULT_REPO_ROOT
+    exe_str = find_aacm_executable(configured_exe)
+    exe = Path(exe_str)
+    if exe.is_file():
+        resolved = exe.resolve()
+        if resolved.parent.name in ("bin", "Scripts") and resolved.parent.parent.name.startswith("."):
+            return resolved.parent.parent.parent
+        return resolved.parent
+    if configured_refs:
+        refs_p = Path(configured_refs).expanduser()
+        if refs_p.is_dir():
+            return refs_p.resolve().parent
+    return DEFAULT_REPO_ROOT
+
+
+def find_local_config_path(configured_exe: str = "", configured_refs: str = "") -> Path:
+    """Resolve `aacm.local.json` from `$AACM_CONFIG` or the discovered tool root."""
+    env_cfg = os.environ.get("AACM_CONFIG")
+    if env_cfg:
+        p = Path(env_cfg).expanduser()
+        if p.is_file():
+            return p
+    return find_tool_root(configured_exe, configured_refs) / "aacm.local.json"
+
+
+def _read_local_config(configured_exe: str = "", configured_refs: str = "") -> dict[str, Any]:
+    cfg_path = find_local_config_path(configured_exe, configured_refs)
+    if cfg_path.is_file():
         try:
-            d = json.loads(local_cfg.read_text(encoding="utf-8"))
-            if d.get("icons_dir"):
-                return Path(d["icons_dir"])
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
         except Exception:
             pass
+    return {}
+
+
+def find_icons_dir(configured_exe: str = "", configured_refs: str = "") -> Path | None:
+    """Resolve optional fallback icons directory from `aacm.local.json`."""
+    d = _read_local_config(configured_exe, configured_refs)
+    if d.get("icons_dir"):
+        return Path(d["icons_dir"]).expanduser()
     return None
 
 
-def find_refs_dir(configured: str = "") -> Path:
+def find_refs_dir(configured: str = "", configured_exe: str = "") -> Path:
     """Resolve the reference library directory."""
     if configured:
         p = Path(configured).expanduser()
         if p.is_dir():
             return p
-    local_cfg = DEFAULT_REPO_ROOT / "aacm.local.json"
-    if local_cfg.is_file():
-        try:
-            d = json.loads(local_cfg.read_text(encoding="utf-8"))
-            if d.get("refs_dir"):
-                return Path(d["refs_dir"])
-        except Exception:
-            pass
-    return DEFAULT_REPO_ROOT / "refs"
+    d = _read_local_config(configured_exe, configured)
+    if d.get("refs_dir"):
+        return Path(d["refs_dir"]).expanduser()
+    return find_tool_root(configured_exe, configured) / "refs"
 
 
-def ensure_aacm_importable() -> None:
-    """Ensure repo src/ is on sys.path for Blender-native helpers (importer/exporter)."""
-    import sys
+def ensure_aacm_importable(configured_exe: str = "") -> None:
+    """Ensure `aacm` is importable inside Blender (repo `src/`, `_bundled/`, or venv `site-packages`)."""
+    if importlib.util.find_spec("aacm") is not None:
+        return
 
-    src = str(DEFAULT_REPO_ROOT / "src")
-    if (DEFAULT_REPO_ROOT / "src" / "aacm").is_dir() and src not in sys.path:
-        sys.path.insert(0, src)
+    src = DEFAULT_REPO_ROOT / "src"
+    if (src / "aacm").is_dir() and str(src) not in sys.path:
+        sys.path.insert(0, str(src))
+        return
+
+    bundled = ADDON_DIR / "_bundled"
+    if (bundled / "aacm").is_dir() and str(bundled) not in sys.path:
+        sys.path.insert(0, str(bundled))
+        return
+
+    exe = Path(find_aacm_executable(configured_exe))
+    if exe.is_file() and exe.parent.name in ("bin", "Scripts"):
+        venv_root = exe.parent.parent
+        candidates: list[Path] = []
+        lib_dir = venv_root / "lib"
+        if lib_dir.is_dir():
+            candidates.extend(sorted(lib_dir.glob("python*/site-packages")))
+        win_sp = venv_root / "Lib" / "site-packages"
+        if win_sp.is_dir():
+            candidates.append(win_sp)
+        for sp in candidates:
+            if (sp / "aacm").is_dir() and str(sp) not in sys.path:
+                sys.path.insert(0, str(sp))
+                return
+
+
+def _subprocess_env(executable: str = "") -> dict[str, str]:
+    env = os.environ.copy()
+    cfg_path = find_local_config_path(executable)
+    if cfg_path.is_file() and not env.get("AACM_CONFIG"):
+        env["AACM_CONFIG"] = str(cfg_path)
+    return env
 
 
 def run_aacm(
@@ -97,13 +159,14 @@ def run_aacm(
 ) -> CliResult:
     """Run `aacm <args...>` as a subprocess and optionally parse JSON from stdout."""
     exe = find_aacm_executable(executable)
-    cmd = [exe, *args]
+    work_dir = cwd if cwd else find_tool_root(executable)
     proc = subprocess.run(
-        cmd,
+        [exe, *args],
         capture_output=True,
         text=True,
         timeout=timeout,
-        cwd=str(cwd) if cwd else str(DEFAULT_REPO_ROOT),
+        cwd=str(work_dir),
+        env=_subprocess_env(executable),
     )
     data = None
     if parse_json and proc.stdout.strip():
@@ -112,6 +175,25 @@ def run_aacm(
         except json.JSONDecodeError:
             data = None
     return CliResult(proc.returncode, proc.stdout, proc.stderr, data)
+
+
+def spawn_aacm(
+    args: list[str],
+    *,
+    executable: str = "",
+    cwd: Path | None = None,
+) -> subprocess.Popen:
+    """Launch `aacm <args...>` non-blockingly for modal/background progress."""
+    exe = find_aacm_executable(executable)
+    work_dir = cwd if cwd else find_tool_root(executable)
+    return subprocess.Popen(
+        [exe, *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        cwd=str(work_dir),
+        env=_subprocess_env(executable),
+    )
 
 
 def get_version(executable: str = "") -> str:
@@ -151,46 +233,13 @@ def validate_project(costume_json: str | Path, refs_dir: str = "", executable: s
     return run_aacm(args, executable=executable, parse_json=True)
 
 
-def skeleton_info(target: str, variant: str, refs_dir: str = "", executable: str = "") -> CliResult:
+def skeleton_info(target: str, variant: str, refs_dir: str = "", donor: str = "", executable: str = "") -> CliResult:
     args = ["skeleton-info", "--target", target, "--variant", variant, "--json"]
+    if donor:
+        args.extend(["--donor", donor])
     if refs_dir:
         args.extend(["--refs", refs_dir])
     return run_aacm(args, executable=executable, parse_json=True)
-
-
-def build_release(
-    costume_json: str | Path,
-    target: str,
-    out_dir: str | Path,
-    *,
-    no_lods: bool = False,
-    refs_dir: str = "",
-    executable: str = "",
-) -> CliResult:
-    args = ["release", str(costume_json), "--target", target, "--out", str(out_dir), "--json"]
-    if no_lods:
-        args.append("--no-lods")
-    if refs_dir:
-        args.extend(["--refs", refs_dir])
-    return run_aacm(args, executable=executable, parse_json=True, timeout=600)
-
-
-def patch_12(
-    release_dir: str | Path,
-    *,
-    apply_db: bool = True,
-    pak_path: str = "",
-    db_paths: list[str] | None = None,
-    executable: str = "",
-) -> CliResult:
-    args = ["patch-12", str(release_dir), "--json"]
-    if apply_db:
-        args.append("--apply-db")
-    if pak_path:
-        args.extend(["--pak", pak_path])
-    for d in db_paths or []:
-        args.extend(["--db", d])
-    return run_aacm(args, executable=executable, parse_json=True, timeout=600)
 
 
 def restore_12(
@@ -208,15 +257,6 @@ def restore_12(
     for d in db_paths or []:
         args.extend(["--db", d])
     return run_aacm(args, executable=executable, parse_json=True, timeout=600)
-
-
-def export_aac(release_dir: str | Path, dest_dir: str | Path, *, executable: str = "") -> CliResult:
-    return run_aacm(
-        ["export-aac", str(release_dir), "--dest", str(dest_dir), "--json"],
-        executable=executable,
-        parse_json=True,
-        timeout=300,
-    )
 
 
 def preview_maps(
@@ -279,19 +319,6 @@ def donors_extract(
     return run_aacm(args, executable=executable, parse_json=True, timeout=120)
 
 
-def donors_heels(
-    code: str,
-    target: str = "aac35",
-    *,
-    refs_dir: str = "",
-    executable: str = "",
-) -> CliResult:
-    args = ["donors", "heels", code, "--target", target, "--json"]
-    if refs_dir:
-        args.extend(["--refs", refs_dir])
-    return run_aacm(args, executable=executable, parse_json=True, timeout=30)
-
-
 def donors_metadata(
     code: str,
     target: str = "aac35",
@@ -303,20 +330,3 @@ def donors_metadata(
     if refs_dir:
         args.extend(["--refs", refs_dir])
     return run_aacm(args, executable=executable, parse_json=True, timeout=60)
-
-
-def spawn_aacm(
-    args: list[str],
-    *,
-    executable: str = "",
-    cwd: Path | None = None,
-) -> subprocess.Popen:
-    """Launch `aacm <args...>` non-blockingly for modal progress operators."""
-    exe = find_aacm_executable(executable)
-    return subprocess.Popen(
-        [exe, *args],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        cwd=str(cwd) if cwd else str(DEFAULT_REPO_ROOT),
-    )

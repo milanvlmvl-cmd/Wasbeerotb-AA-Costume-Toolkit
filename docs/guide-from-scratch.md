@@ -51,7 +51,7 @@ Spending 10 minutes planning avoids the most common beginner mistakes:
 
 1. Model your clothing around the locked nude mesh, keeping a small offset (2–5 mm) so skin does not poke through during animation.
 2. **Exposed skin (if applicable):**
-   - Duplicate the nude reference mesh (in the Outliner or by temporarily using a copy, leaving the locked reference untouched), delete all faces hidden under your clothing, keep a 1-ring overlap tucked slightly inside sleeves/collars/hems, and join those exposed skin faces into your costume mesh with a dedicated material slot named `skin`.
+   - Open **2 · Mesh, Parts & Rigging → Modeling, Skin & Rope Physics** and click **Extract Exposed Skin** (duplicates the nude reference safely into `AA Costume`), delete faces hidden under clothing, keep a 1-ring overlap tucked inside sleeves/collars/hems, and click **Join Meshes** to merge everything cleanly into one costume mesh.
    - **Tip:** Keep the neck seam vertices at the exact nude neck-ring positions so there is no visible gap where the character's head meets the costume!
 3. **Heel height & boots:**
    - If your costume has heels or thick boots, open **Scene & Rig Locks** and click **Show Heel Floor Plane**.
@@ -70,6 +70,7 @@ Spending 10 minutes planning avoids the most common beginner mistakes:
 2. Set your UV Editor background to a **`2048×1024` (2:1)** test grid so you can judge texel density accurately (remember: standard square packing stretches 2:1 if you don't account for the aspect ratio; pack with a 2:1 image loaded or scale UVs appropriately).
 3. **UV Guardrails:**
    - Keep **exposed skin faces** on their original nude UVs — do **not** repack or move skin UVs!
+   - **Leave the right-hand skin-atlas space empty:** ArcheAge reserves an L-shaped zone on the right side of the `2048×1024` sheet for the game's runtime skin/head material — **top-right `512×512`** (`U > 0.75` when Blender `V > 0.50`) and **bottom-right `256×512`** (`U > 0.875` when Blender `V < 0.50`). Keep all non-skin costume islands to the left of that boundary (shown in red on **Export UV PNG**), or skin textures will bleed onto your outfit in-game.
    - Pack all costume islands (`cos`, `cos2`, etc.) cleanly inside `[0, 1] × [0, 1]` with **at least 12–16 px margin** between islands so mipmap padding doesn't bleed across seams.
    - Hide UV seams along natural garment seams (underarms, inner legs, side torso, waist belt).
    - Give higher texel density to focal areas (chest, shoulders, ornaments) and slightly less to boot soles or inner linings.

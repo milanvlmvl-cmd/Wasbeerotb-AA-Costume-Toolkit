@@ -53,6 +53,15 @@ def default_dye_mask_path(gender: str, code: str) -> str:
     return f"{v.folder}/costume/mask/nu_{gender}_{code}_mask.dds"
 
 
+def _set_dye_mask(sub: mtl.SubMaterial, mask_p: str) -> None:
+    """Update an existing Custom / [1] Custom dye-mask slot in place, or add a Custom slot."""
+    for t in sub.textures:
+        if t.map.lower() in ("custom", "[1] custom"):
+            t.file = mask_p
+            return
+    sub.set_texture("Custom", mask_p)
+
+
 def build_dyeing(
     template: mtl.MaterialFile,
     target: str,
@@ -74,11 +83,11 @@ def build_dyeing(
 
     tpl = copy.deepcopy(template)
     for sub in tpl.submaterials:
-        if sub.is_skin:
-            continue
         sh = sub.shader.lower()
+        if sub.is_skin or sh == "cut":
+            continue
         if sh == "illum":
-            sub.set_texture("Custom", mask_p)
+            _set_dye_mask(sub, mask_p)
             sub.set_texture("Diffuse", diff_p)
             sub.public_params = dict(sub.public_params or {})
             sub.public_params.setdefault("DyeingChannelMask", channel_mask)
@@ -89,7 +98,7 @@ def build_dyeing(
         elif sh == "cloth":
             sub.set_texture("Diffuse", diff_p)
             if target == "aac35" or (src_target == "aac35"):
-                sub.set_texture("Custom", mask_p)
+                _set_dye_mask(sub, mask_p)
                 sub.public_params = dict(sub.public_params or {})
                 sub.public_params.setdefault("DyeingChannelMask", channel_mask)
                 tbl = mtl.load_shader_flags(src_target or target, "cloth", refs_root)
@@ -150,8 +159,10 @@ def build_hood_variant(
     hood_chr_bytes: bytes | None = None,
     *,
     mtl_suffix: str = "",
+    hood_lod1_bytes: bytes | None = None,
+    hood_lod2_bytes: bytes | None = None,
 ) -> ExtraBundle:
-    """Generate <v>_<code>_h.cdf (and optionally package <v>_<code>_h.chr) for a hood/alt mesh."""
+    """Generate <v>_<code>_h.cdf (and optionally package <v>_<code>_h.chr and _h_lod1/_h_lod2.chr) for a hood/alt mesh."""
     vdir = variant_dir(variant, code)
     chr_p = f"{vdir}/{variant}_{code}_h.chr"
     suf = f"_{mtl_suffix.lstrip('_')}" if mtl_suffix else ""
@@ -162,4 +173,8 @@ def build_hood_variant(
     bundle.files[cdf_p] = render_cdf(chr_p, mtl_p).encode("utf-8")
     if hood_chr_bytes is not None:
         bundle.files[chr_p] = hood_chr_bytes
+    if hood_lod1_bytes is not None:
+        bundle.files[f"{vdir}/{variant}_{code}_h_lod1.chr"] = hood_lod1_bytes
+    if hood_lod2_bytes is not None:
+        bundle.files[f"{vdir}/{variant}_{code}_h_lod2.chr"] = hood_lod2_bytes
     return bundle

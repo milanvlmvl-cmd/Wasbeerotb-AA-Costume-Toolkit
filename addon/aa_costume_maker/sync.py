@@ -40,6 +40,8 @@ def ensure_variant_rows(props) -> None:
             row.donor = "sk_library001"
             row.heel_offset_height = 0.0
             row.detail = 0xE000
+            row.hidden_parts_json = "[]"
+            row.mesh_dirty = False
             row.status = "empty"
 
 
@@ -47,11 +49,23 @@ def _gender_props(props, g: str):
     return props.gender_f if g == "f" else props.gender_m
 
 
-def _gender_to_dict(gp) -> dict[str, Any]:
+def _parse_hidden_parts(raw: str) -> list[int]:
+    if not raw:
+        return []
+    try:
+        vals = json.loads(raw)
+        if isinstance(vals, list):
+            return [int(x) for x in vals]
+    except Exception:
+        pass
+    return []
+
+
+def _gender_to_dict(gp, existing_gd: dict[str, Any] | None = None) -> dict[str, Any]:
     region_strength: dict[str, float] = {}
     spec_regions: dict[str, dict[str, Any]] = {}
     for slot in gp.slots:
-        if slot.is_skin:
+        if slot.is_skin or slot.is_cut or slot.shader == "Cut":
             continue
         region_strength[slot.name] = round(float(slot.normal_strength), 4)
         spec_regions[slot.name] = {
@@ -67,24 +81,39 @@ def _gender_to_dict(gp) -> dict[str, Any]:
             "use_glossz": False if slot.shader == "Cloth" else bool(slot.use_glossz),
         }
 
-    default_spec = next(iter(spec_regions.values()), {
-        "preset": "cloth",
-        "base": 0.04,
-        "diffuse_amount": 0.3,
-        "gamma": 1.0,
-        "cavity": 0.5,
-        "tint": 0.0,
-        "reflection": 0.0,
-        "shininess": 0.2,
-        "split": None,
-        "use_glossz": None,
-    })
+    # Preserve existing per-region normal/spec overrides if gp.slots is empty (e.g. partial UI load)
+    ex_n = (existing_gd or {}).get("normal", {})
+    ex_s = (existing_gd or {}).get("specular", {})
+    if not gp.slots:
+        if not region_strength and isinstance(ex_n.get("region_strength"), dict):
+            region_strength = dict(ex_n["region_strength"])
+        if not spec_regions and isinstance(ex_s.get("regions"), dict):
+            spec_regions = dict(ex_s["regions"])
+
+    default_spec = next(
+        iter(spec_regions.values()),
+        ex_s.get("default")
+        if (not gp.slots and isinstance(ex_s.get("default"), dict))
+        else {
+            "preset": "cloth",
+            "base": 0.04,
+            "diffuse_amount": 0.3,
+            "gamma": 1.0,
+            "cavity": 0.5,
+            "tint": 0.0,
+            "reflection": 0.0,
+            "shininess": 0.2,
+            "split": None,
+            "use_glossz": None,
+        },
+    )
 
     return {
         "diffuse": gp.diffuse or None,
         "icon": gp.icon or None,
         "template_mtl": gp.template_mtl or None,
         "dye_mask": gp.dye_mask or None,
+        "material_id_map": gp.material_id_map or None,
         "normal": {
             "bypass": {
                 "path": gp.ddn_bypass_path or None,
@@ -144,11 +173,27 @@ def _gender_to_dict(gp) -> dict[str, Any]:
     }
 
 
-def _load_gender_dict(gp, gd: dict[str, Any]) -> None:
+def _load_gender_dict(gp, gd: dict[str, Any], base_dir: Path | None = None) -> None:
     gp.diffuse = gd.get("diffuse") or ""
     gp.icon = gd.get("icon") or ""
     gp.template_mtl = gd.get("template_mtl") or ""
     gp.dye_mask = gd.get("dye_mask") or ""
+    gp.material_id_map = gd.get("material_id_map") or ""
+    gp.mtl_dirty = False
+    gp.last_tilt_median = 0.0
+    gp.last_preview_warnings = ""
+
+    # Populate slots from template_mtl if it exists on disk so reopening a project preserves slots & sliders
+    if gp.template_mtl:
+        tpl_p = Path(gp.template_mtl)
+        if not tpl_p.is_absolute() and base_dir is not None:
+            tpl_p = (base_dir / tpl_p).resolve()
+        if tpl_p.is_file():
+            try:
+                from . import material_ops
+                material_ops.load_slots_from_mtl_file(gp, tpl_p)
+            except Exception:
+                pass
 
     n = gd.get("normal", {})
     nb = n.get("bypass", {})
@@ -225,7 +270,7 @@ def scene_to_dict(scene) -> dict[str, Any]:
     p = scene.aacm
     ensure_variant_rows(p)
 
-    # Preserve fields we don't edit directly (e.g. localized, colour_variants) if file already exists
+    # Preserve fields we don't edit directly if file already exists
     existing: dict[str, Any] = {}
     if p.costume_json and Path(p.costume_json).is_file():
         try:
@@ -241,7 +286,7 @@ def scene_to_dict(scene) -> dict[str, Any]:
 
     variants: dict[str, Any] = {}
     for v in p.variants:
-        variants[v.prefix] = {
+        v_dict: dict[str, Any] = {
             "mesh": v.mesh or None,
             "lod1": v.lod1 or None,
             "lod2": v.lod2 or None,
@@ -250,14 +295,56 @@ def scene_to_dict(scene) -> dict[str, Any]:
             "detail": int(v.detail),
             "enabled": bool(v.enabled),
         }
+        hidden = _parse_hidden_parts(v.hidden_parts_json)
+        if hidden:
+            v_dict["hidden_parts"] = hidden
+        variants[v.prefix] = v_dict
 
     ex_existing = existing.get("extras", {})
+    ex_genders = existing.get("genders", {})
+    hood_meshes = dict(ex_existing.get("hood", {}).get("meshes", {}))
+    for v in p.variants:
+        hm = v.hood_mesh or ""
+        if hm:
+            hood_meshes[v.prefix] = hm
+        else:
+            hood_meshes.pop(v.prefix, None)
+
+    colour_list = []
+    if len(p.colour_variants) > 0:
+        for cv in p.colour_variants:
+            if not (cv.suffix or "").strip():
+                continue
+            colour_list.append({
+                "suffix": cv.suffix.strip().lstrip("_"),
+                "diffuse_f": cv.diffuse_f or None,
+                "diffuse_m": cv.diffuse_m or None,
+                "name": cv.name or None,
+            })
+    elif ex_existing.get("colour_variants"):
+        colour_list = list(ex_existing.get("colour_variants", []))
+
+    localized = dict(existing.get("localized", {}))
+    if p.name or p.description:
+        localized["en_us"] = {"name": p.name, "description": p.description}
+    for lang, n_attr, d_attr in (
+        ("de", "loc_de_name", "loc_de_desc"),
+        ("fr", "loc_fr_name", "loc_fr_desc"),
+        ("ko", "loc_ko_name", "loc_ko_desc"),
+    ):
+        lv_n = getattr(p, n_attr).strip()
+        lv_d = getattr(p, d_attr).strip()
+        if lv_n or lv_d:
+            localized[lang] = {"name": lv_n or p.name, "description": lv_d or p.description}
+        elif lang in localized:
+            localized.pop(lang, None)
+
     return {
         "code": p.code,
         "name": p.name,
         "description": p.description,
         "schema_version": existing.get("schema_version", 1),
-        "localized": existing.get("localized", {}),
+        "localized": localized,
         "ids": {
             "item_id": int(p.item_id),
             "armor_asset_id": int(p.armor_asset_id),
@@ -271,8 +358,8 @@ def scene_to_dict(scene) -> dict[str, Any]:
         "type_id": int(p.type_id),
         "skin_kind_id": int(p.skin_kind_id),
         "genders": {
-            "f": _gender_to_dict(p.gender_f),
-            "m": _gender_to_dict(p.gender_m),
+            "f": _gender_to_dict(p.gender_f, ex_genders.get("f")),
+            "m": _gender_to_dict(p.gender_m, ex_genders.get("m")),
         },
         "variants": variants,
         "lods": {
@@ -282,10 +369,10 @@ def scene_to_dict(scene) -> dict[str, Any]:
         },
         "extras": {
             "dyeing": bool(p.extras_dyeing),
-            "colour_variants": ex_existing.get("colour_variants", []),
+            "colour_variants": colour_list,
             "hood": {
                 "enabled": bool(p.extras_hood),
-                "meshes": ex_existing.get("hood", {}).get("meshes", {}),
+                "meshes": hood_meshes,
             },
         },
     }
@@ -336,31 +423,58 @@ def load_from_json(scene, path: str | Path) -> dict[str, Any]:
         ex = data.get("extras", {})
         p.extras_dyeing = bool(ex.get("dyeing", False))
         p.extras_hood = bool(ex.get("hood", {}).get("enabled", False))
+        hood_meshes = ex.get("hood", {}).get("meshes", {}) or {}
+        p.colour_variants.clear()
+        for cv in ex.get("colour_variants", []) or []:
+            item = p.colour_variants.add()
+            item.suffix = str(cv.get("suffix") or "v100")
+            item.name = str(cv.get("name") or "")
+            item.diffuse_f = str(cv.get("diffuse_f") or "")
+            item.diffuse_m = str(cv.get("diffuse_m") or "")
+
+        loc = data.get("localized", {}) or {}
+        for lang, n_attr, d_attr in (
+            ("de", "loc_de_name", "loc_de_desc"),
+            ("fr", "loc_fr_name", "loc_fr_desc"),
+            ("ko", "loc_ko_name", "loc_ko_desc"),
+        ):
+            setattr(p, n_attr, str((loc.get(lang) or {}).get("name") or ""))
+            setattr(p, d_attr, str((loc.get(lang) or {}).get("description") or ""))
 
         ensure_variant_rows(p)
         v_map = data.get("variants", {})
+        detail_rev = {0xE000: "0xE000", 0xF000: "0xF000", 0xE800: "0xE800"}
         for row in p.variants:
             vc = v_map.get(row.prefix)
             if vc is not None:
                 row.mesh = vc.get("mesh") or ""
                 row.lod1 = vc.get("lod1") or ""
                 row.lod2 = vc.get("lod2") or ""
+                row.hood_mesh = str(hood_meshes.get(row.prefix) or "")
                 row.donor = vc.get("donor", "sk_library001")
                 row.heel_offset_height = float(vc.get("heel_offset_height", 0.0))
                 row.detail = int(vc.get("detail", 0xE000))
+                row.detail_preset = detail_rev.get(row.detail, "CUSTOM")
                 row.enabled = bool(vc.get("enabled", True))
+                row.hidden_parts_json = json.dumps([int(x) for x in (vc.get("hidden_parts") or [])])
+                row.mesh_dirty = False
                 mesh_path = Path(row.mesh) if row.mesh else None
                 if mesh_path and not mesh_path.is_absolute():
                     mesh_path = src.parent / mesh_path
                 row.status = "ready" if (mesh_path and mesh_path.is_file()) else "empty"
             else:
+                row.hood_mesh = ""
+                row.hidden_parts_json = "[]"
+                row.mesh_dirty = False
                 row.enabled = False
                 row.status = "empty"
 
         genders = data.get("genders", {})
         for g in ("f", "m"):
             if g in genders:
-                _load_gender_dict(_gender_props(p, g), genders[g])
+                _load_gender_dict(_gender_props(p, g), genders[g], base_dir=src.parent)
+            else:
+                _gender_props(p, g).slots.clear()
 
         p.last_status = f"Loaded {src.name}"
     return data

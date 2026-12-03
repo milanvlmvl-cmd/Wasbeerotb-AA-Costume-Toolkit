@@ -28,11 +28,18 @@ def run(cmd: list[str], cwd: Path = ROOT) -> None:
 
 def build_addon_zip(out_zip: Path) -> None:
     addon_root = ROOT / "addon" / "aa_costume_maker"
+    aacm_root = ROOT / "src" / "aacm"
     out_zip.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED) as zf:
         for p in sorted(addon_root.rglob("*")):
             if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc":
                 zf.write(p, Path("aa_costume_maker") / p.relative_to(addon_root))
+        for p in sorted(aacm_root.rglob("*")):
+            rel = p.relative_to(aacm_root)
+            if "viewer" in rel.parts or "__pycache__" in p.parts or p.suffix == ".pyc":
+                continue
+            if p.is_file():
+                zf.write(p, Path("aa_costume_maker") / "_bundled" / "aacm" / rel)
     print(f"Built {out_zip} ({out_zip.stat().st_size} bytes)")
 
 

@@ -10,8 +10,9 @@ from typing import Any
 
 import numpy as np
 
-from aacm import config, dds, meshdata, normalgen as ng, pak, regions
+from aacm import config, dds, meshdata, mtl, normalgen as ng, pak, regions
 from aacm.chr import CostumeChr
+from aacm.refs import normalize_game_path
 
 # Resolved via `db_paths` in aacm.local.json (None by default for portability).
 DEFAULT_12_CLIENT_DB: Path | None = None
@@ -196,6 +197,64 @@ def measure_chr_heel(chr_path: Path, variant: str, target: str = "aac35", refs_r
     return round(max(0.0, min(0.25, nude_min - cos_min)), 3)
 
 
+def _find_nu_donor_dir(
+    code: str,
+    gender: str,
+    target: str,
+    refs_root: Path,
+    *,
+    require_chr: bool = True,
+) -> Path | None:
+    """Locate refs/<target>/.../nu_<gender>_<code> directory across target and its fallback."""
+    gfolder = _GENDER_FOLDERS[gender]
+    v = f"nu_{gender}"
+    other = "aac35" if target != "aac35" else "1.2"
+    for t in (target, other):
+        cand = refs_root / t / f"game/objects/characters/nuian/{gfolder}/costume/{v}_{code}"
+        if (cand / f"{v}_{code}.mtl").is_file() and (not require_chr or (cand / f"{v}_{code}.chr").is_file()):
+            return cand
+    return None
+
+
+def resolve_mtl_textures(mtl_path: Path, refs_root: Path, target: str = "aac35") -> dict[str, Path | None]:
+    """Resolve diffuse/normal/specular texture paths from the first non-skin, non-Cut submaterial of `mtl_path`."""
+    out: dict[str, Path | None] = {"diffuse": None, "normal": None, "specular": None}
+    mtl_p = Path(mtl_path)
+    refs = Path(refs_root)
+    if not mtl_p.is_file():
+        return out
+    try:
+        mf = mtl.parse(mtl_p)
+    except Exception:
+        return out
+
+    costume_sub = next((s for s in mf.submaterials if not s.is_skin and s.shader.lower() != "cut"), None)
+    if costume_sub is None:
+        return out
+
+    raw_paths: dict[str, str] = {}
+    for t in costume_sub.textures:
+        if not t.file:
+            continue
+        ml = t.map.lower()
+        if ml == "diffuse" and "diffuse" not in raw_paths:
+            raw_paths["diffuse"] = t.file
+        elif ml in ("normalmap", "bumpmap") and ("normal" not in raw_paths or ml == "normalmap"):
+            raw_paths["normal"] = t.file
+        elif ml == "specular" and "specular" not in raw_paths:
+            raw_paths["specular"] = t.file
+
+    other = "aac35" if target != "aac35" else "1.2"
+    for key, raw in raw_paths.items():
+        norm = normalize_game_path(raw)
+        for t in (target, other):
+            cand = refs / t / norm
+            if cand.is_file():
+                out[key] = cand
+                break
+    return out
+
+
 def analyze_donor_materials(
     code: str,
     gender: str,
@@ -205,21 +264,16 @@ def analyze_donor_materials(
 ) -> dict[str, dict[str, Any]]:
     """Measure per-slot median specular (R/G/B) and normal tilt from donor's original _sp/_ddn maps."""
     refs = refs_root or config.refs_dir()
-    gfolder = _GENDER_FOLDERS[gender]
     v = f"nu_{gender}"
-    vdir = None
-    for t in (target, "aac35" if target != "aac35" else "1.2"):
-        cand = refs / t / f"game/objects/characters/nuian/{gfolder}/costume/{v}_{code}"
-        if (cand / f"{v}_{code}.chr").is_file() and (cand / f"{v}_{code}.mtl").is_file():
-            vdir = cand
-            break
+    vdir = _find_nu_donor_dir(code, gender, target, refs, require_chr=True)
     if vdir is None:
         return {}
 
     chr_p = vdir / f"{v}_{code}.chr"
     mtl_p = vdir / f"{v}_{code}.mtl"
-    sp_p = vdir / f"{v}_{code}_sp.dds"
-    ddn_p = vdir / f"{v}_{code}_ddn.dds"
+    resolved = resolve_mtl_textures(mtl_p, refs, target)
+    sp_p = resolved["specular"] or (vdir / f"{v}_{code}_sp.dds")
+    ddn_p = resolved["normal"] or (vdir / f"{v}_{code}_ddn.dds")
     if not sp_p.is_file() and not ddn_p.is_file():
         return {}
 
@@ -331,6 +385,27 @@ def donor_metadata(
         "m": analyze_donor_materials(code, "m", target, refs_root=refs),
     }
 
+    resolved_textures: dict[str, dict[str, str | None]] = {}
+    has_skin_slot: dict[str, bool] = {}
+    has_cut_slot: dict[str, bool] = {}
+    for g in ("f", "m"):
+        vdir = _find_nu_donor_dir(code, g, target, refs, require_chr=False)
+        if vdir is not None:
+            mtl_p = vdir / f"nu_{g}_{code}.mtl"
+            tex = resolve_mtl_textures(mtl_p, refs, target)
+            resolved_textures[g] = {k: str(p) if p else None for k, p in tex.items()}
+            try:
+                mf = mtl.parse(mtl_p)
+                has_skin_slot[g] = any(s.is_skin for s in mf.submaterials)
+                has_cut_slot[g] = any(s.shader.lower() == "cut" for s in mf.submaterials)
+            except Exception:
+                has_skin_slot[g] = False
+                has_cut_slot[g] = False
+        else:
+            resolved_textures[g] = {"diffuse": None, "normal": None, "specular": None}
+            has_skin_slot[g] = False
+            has_cut_slot[g] = False
+
     return {
         "ok": True,
         "code": code,
@@ -341,6 +416,9 @@ def donor_metadata(
         "details": dict(db_rec.get("details", {})),
         "available_variants": sorted(available_variants),
         "materials": materials,
+        "resolved_textures": resolved_textures,
+        "has_skin_slot": has_skin_slot,
+        "has_cut_slot": has_cut_slot,
     }
 
 

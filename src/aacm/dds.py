@@ -37,6 +37,8 @@ class DdsInfo:
     fourcc: bytes
     data_offset: int = HEADER_SIZE
     cry_flags: int = 0
+    rgb_bpp: int = 0
+    rgb_masks: tuple[int, int, int, int] = (0, 0, 0, 0)
 
     @property
     def block_bytes(self) -> int:
@@ -45,7 +47,10 @@ class DdsInfo:
     def level_sizes(self) -> list[tuple[int, int, int]]:
         out, w, h = [], self.width, self.height
         for _ in range(self.mips):
-            out.append((w, h, max(1, (w + 3) // 4) * max(1, (h + 3) // 4) * self.block_bytes))
+            if self.rgb_bpp:
+                out.append((w, h, w * h * (self.rgb_bpp // 8)))
+            else:
+                out.append((w, h, max(1, (w + 3) // 4) * max(1, (h + 3) // 4) * self.block_bytes))
             w, h = max(1, w // 2), max(1, h // 2)
         return out
 
@@ -59,10 +64,21 @@ def read_info(data: bytes) -> DdsInfo:
         raise ValueError("not a DDS file")
     height, width = struct.unpack_from("<II", data, 12)
     mips = max(1, struct.unpack_from("<I", data, 28)[0])
-    fourcc = data[84:88]
-    if fourcc not in (b"DXT1", b"DXT5"):
-        raise ValueError(f"unsupported DDS format {fourcc!r}")
-    return DdsInfo(width, height, mips, fourcc, cry_flags=struct.unpack_from("<I", data, 36)[0])
+    pf_flags, fourcc, bpp, rmask, gmask, bmask, amask = struct.unpack_from("<I4sIIIII", data, 80)
+    cry_flags = struct.unpack_from("<I", data, 36)[0]
+    if fourcc in (b"DXT1", b"DXT5"):
+        return DdsInfo(width, height, mips, fourcc, cry_flags=cry_flags)
+    if fourcc == b"\x00\x00\x00\x00" and (pf_flags & 0x40) and bpp in (24, 32):
+        return DdsInfo(
+            width,
+            height,
+            mips,
+            fourcc,
+            cry_flags=cry_flags,
+            rgb_bpp=bpp,
+            rgb_masks=(rmask, gmask, bmask, amask),
+        )
+    raise ValueError(f"unsupported DDS format {fourcc!r}")
 
 
 def mip_count_to(width: int, height: int, min_w: int = 1, min_h: int = 1) -> int:
@@ -453,6 +469,17 @@ def read_level(data: bytes, level: int = 0) -> np.ndarray:
     for w, h, s in sizes[:level]:
         off += s
     w, h, s = sizes[level]
+    if info.rgb_bpp:
+        stride = info.rgb_bpp // 8
+        raw = np.frombuffer(data[off : off + s], dtype=np.uint8).reshape(h, w, stride)
+        rmask, gmask, bmask, amask = info.rgb_masks
+        out = np.empty((h, w, 4), dtype=np.uint8)
+        if rmask == 0x00FF0000 and gmask == 0x0000FF00 and bmask == 0x000000FF:
+            out[..., :3] = raw[..., [2, 1, 0]]
+        else:
+            out[..., :3] = raw[..., :3]
+        out[..., 3] = raw[..., 3] if (stride == 4 and amask != 0) else 255
+        return out
     decode = decode_bc1 if info.fourcc == b"DXT1" else decode_bc3
     return decode(data[off : off + s], w, h)
 

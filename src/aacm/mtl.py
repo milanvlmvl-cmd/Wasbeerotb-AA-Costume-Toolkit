@@ -399,19 +399,27 @@ def generate(
         for w in gm_warnings:
             warnings.append(f"slot {s.name!r}: {w}")
 
-        # D9: Cloth dye masks (Custom texture slot) on 1.2
+        # D9: Cloth dye masks (Custom / [1] Custom texture slot) on 1.2
         if target == "1.2" and s.shader.lower() == "cloth":
-            custom_tex = [t for t in s.textures if t.map.lower() == "custom"]
+            custom_maps = ("custom", "[1] custom")
+            custom_tex = [t for t in s.textures if t.map.lower() in custom_maps]
             if custom_tex:
                 msg = f"slot {s.name!r}: Cloth dye mask (Custom texture) is not supported on 1.2"
                 if strict:
                     raise MtlTranslationError(msg)
                 warnings.append(f"{msg} (removed)")
-                s.textures = [t for t in s.textures if t.map.lower() != "custom"]
+                s.textures = [t for t in s.textures if t.map.lower() not in custom_maps]
+
+        # Cut submaterials carry no textures (preserve GenMask="0" and empty <Textures />)
+        if s.shader.lower() == "cut":
+            out_subs.append(s)
+            continue
 
         # Optional texture path rewrite for non-skin slots
         if textures:
             tex_ci = {k.lower(): v for k, v in textures.items()}
+            if "normalmap" in tex_ci and "bumpmap" not in tex_ci:
+                tex_ci["bumpmap"] = tex_ci["normalmap"]
             for t in s.textures:
                 if t.map.lower() in tex_ci:
                     t.file = tex_ci[t.map.lower()]

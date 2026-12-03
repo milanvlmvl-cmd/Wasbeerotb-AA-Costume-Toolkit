@@ -129,9 +129,13 @@ def cavity_from_normals(normals: np.ndarray, blur_radius: float = 1.0) -> np.nda
     return ng.blur(cav, blur_radius) if blur_radius > 0 else cav
 
 
-def apply_override(rgb: np.ndarray, ov: OverrideLayer, size: tuple[int, int]) -> np.ndarray:
+def apply_override(rgb: np.ndarray, ov: OverrideLayer, size: tuple[int, int],
+                   base_dir: Path | None = None) -> np.ndarray:
     """Blend a designer's painted override PNG/DDS over rgb (float64 in [0, 1])."""
-    over = np.clip(ng.load_image(ov.path, size, "RGB") / 255.0, 0.0, 1.0)
+    ov_path = ng._resolve_opt_path(ov.path, base_dir)
+    if ov_path is None:
+        return rgb
+    over = np.clip(ng.load_image(ov_path, size, "RGB") / 255.0, 0.0, 1.0)
     op = float(np.clip(ov.opacity, 0.0, 1.0))
     if ov.mode == "normal":
         return np.clip(rgb * (1.0 - op) + over * op, 0.0, 1.0)
@@ -159,6 +163,21 @@ def _compute_region(diff_01: np.ndarray, y: np.ndarray, cav: np.ndarray, rs: Reg
     return np.repeat(spec[..., None], 3, axis=-1)
 
 
+def _region_spec_for_slot(slot: regions.Slot, settings: SpecularSettings) -> RegionSpec:
+    """Resolve the specular RegionSpec for `slot`, supporting painted ``id:<kind>`` sub-regions."""
+    if slot.name in settings.regions:
+        return settings.regions[slot.name]
+    if slot.name.startswith("id:"):
+        kind = slot.name[3:]
+        if kind in settings.regions:
+            return settings.regions[kind]
+        if kind == "gold_trim":
+            return preset("metal", base=0.34, reflection=0.72, shininess=0.92)
+        if kind in PRESETS:
+            return preset(kind)
+    return settings.default
+
+
 def _check_warnings(rgb: np.ndarray, rm: regions.RegionMap | None, settings: SpecularSettings,
                     warnings: list[str]) -> dict[str, float]:
     """Compute per-region median specular intensity (sRGB) and flag values outside measured game ranges."""
@@ -168,7 +187,7 @@ def _check_warnings(rgb: np.ndarray, rm: regions.RegionMap | None, settings: Spe
             m = rm.core & (rm.labels == slot.index)
             if not m.any():
                 continue
-            rs = settings.regions.get(slot.name, settings.default)
+            rs = _region_spec_for_slot(slot, settings)
             is_split, _ = slot_mode(slot, rs)
             vals = rgb[m, 0] if is_split else ng.luma(rgb[m])
             med = float(np.median(vals))
@@ -203,7 +222,8 @@ def _check_warnings(rgb: np.ndarray, rm: regions.RegionMap | None, settings: Spe
 # --- Generator --------------------------------------------------------------------------------------------
 
 def generate(diffuse: np.ndarray | None, normals: np.ndarray | None, rm: regions.RegionMap | None,
-             settings: SpecularSettings, spec: dds.MapSpec | None = None) -> SpecularResult:
+             settings: SpecularSettings, spec: dds.MapSpec | None = None,
+             base_dir: Path | None = None) -> SpecularResult:
     """Generate a specular map (_sp).
 
     diffuse: (H, W, 3) 0-255 sRGB (resized to map size if needed); may be None for bypass.
@@ -217,8 +237,9 @@ def generate(diffuse: np.ndarray | None, normals: np.ndarray | None, rm: regions
     report: list[str] = []
     warnings: list[str] = []
 
-    if settings.bypass.path:
-        rgb = np.clip(ng.load_image(settings.bypass.path, size, "RGB") / 255.0, 0.0, 1.0)
+    bypass_p = ng._resolve_opt_path(settings.bypass.path, base_dir)
+    if bypass_p is not None:
+        rgb = np.clip(ng.load_image(bypass_p, size, "RGB") / 255.0, 0.0, 1.0)
         report.append(f"bypass: {settings.bypass.path}")
         medians = _check_warnings(rgb, rm, settings, warnings)
         u8 = np.clip(np.round(rgb * 255.0), 0, 255).astype(np.uint8)
@@ -228,7 +249,8 @@ def generate(diffuse: np.ndarray | None, normals: np.ndarray | None, rm: regions
         b = settings.bypass
         chans = []
         for p in (b.spec_path, b.reflection_path, b.shininess_path):
-            chans.append(np.clip(ng.load_image(p, size, "L") / 255.0, 0.0, 1.0) if p else np.zeros((h, w)))
+            rp = ng._resolve_opt_path(p, base_dir)
+            chans.append(np.clip(ng.load_image(rp, size, "L") / 255.0, 0.0, 1.0) if rp is not None else np.zeros((h, w)))
         rgb = np.stack(chans, -1)
         report.append(f"split bypass: R={b.spec_path} G={b.reflection_path} B={b.shininess_path}")
         medians = _check_warnings(rgb, rm, settings, warnings)
@@ -261,7 +283,7 @@ def generate(diffuse: np.ndarray | None, normals: np.ndarray | None, rm: regions
             mask = rm.labels == slot.index
             if not mask.any():
                 continue
-            rs = settings.regions.get(slot.name, settings.default)
+            rs = _region_spec_for_slot(slot, settings)
             is_split, use_glossz = slot_mode(slot, rs)
             reg_rgb = _compute_region(diff_01, y, cav, rs, is_split, use_glossz)
             rgb[mask] = reg_rgb[mask]
@@ -276,7 +298,7 @@ def generate(diffuse: np.ndarray | None, normals: np.ndarray | None, rm: regions
         report.append(f"default region: {'split' if is_split else 'colour'}, preset={rs.preset}")
 
     if settings.override.enabled and settings.override.path:
-        rgb = apply_override(rgb, settings.override, size)
+        rgb = apply_override(rgb, settings.override, size, base_dir=base_dir)
         report.append(f"override: {settings.override.path} ({settings.override.mode}, opacity {settings.override.opacity})")
 
     if rm is not None:

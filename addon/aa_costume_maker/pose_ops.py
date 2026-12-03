@@ -7,7 +7,7 @@ import math
 import bpy
 from bpy.props import EnumProperty
 
-from . import scene_ops
+from . import common, scene_ops
 
 POSE_PRESETS = ("BIND", "RUN", "SIT", "ARMS_UP", "ROPE_SWING")
 
@@ -18,6 +18,38 @@ _POSE_ITEMS = [
     ("ARMS_UP", "Arms Up", "Raise both upper arms ~70 deg to inspect shoulder / underarm weights"),
     ("ROPE_SWING", "Rope Swing", "Deflect all rope* physics bones ~25 deg to inspect skirt / cloth weights"),
 ]
+
+
+def get_pose_state(arm: bpy.types.Object) -> list[tuple[str, str, tuple, tuple, tuple, tuple]]:
+    """Capture (bone_name, rotation_mode, location, rotation_quaternion, rotation_euler, scale) for all pose bones."""
+    if arm is None or arm.type != "ARMATURE" or arm.pose is None:
+        return []
+    return [
+        (
+            pb.name,
+            str(pb.rotation_mode),
+            tuple(float(x) for x in pb.location),
+            tuple(float(x) for x in pb.rotation_quaternion),
+            tuple(float(x) for x in pb.rotation_euler),
+            tuple(float(x) for x in pb.scale),
+        )
+        for pb in arm.pose.bones
+    ]
+
+
+def restore_pose_state(arm: bpy.types.Object, state: list[tuple]) -> None:
+    """Restore pose bone transforms captured by `get_pose_state`."""
+    if arm is None or arm.type != "ARMATURE" or arm.pose is None or not state:
+        return
+    for name, rot_mode, loc, quat, euler, scale in state:
+        pb = arm.pose.bones.get(name)
+        if pb is None:
+            continue
+        pb.rotation_mode = rot_mode
+        pb.location = loc
+        pb.rotation_quaternion = quat
+        pb.rotation_euler = euler
+        pb.scale = scale
 
 
 def reset_pose(arm: bpy.types.Object) -> None:
@@ -129,7 +161,9 @@ class AACM_OT_apply_pose(bpy.types.Operator):
 
         posed = apply_pose_preset(arm, self.pose)
         context.view_layer.update()
+        common.redraw_viewports(context)
         if hasattr(context.scene, "aacm"):
+            context.scene.aacm.active_pose = self.pose
             context.scene.aacm.last_status = f"Pose: {self.pose}"
         self.report({"INFO"}, f"Applied pose {self.pose} ({posed} bones posed)")
         return {"FINISHED"}

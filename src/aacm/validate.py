@@ -11,8 +11,9 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from aacm import config, dds, exportdata, mtl, targets
+from aacm import config, dds, exportdata, mtl, regions, targets
 from aacm.chr import CostumeChr
+from aacm.chunks import STREAM_TEXCOORDS
 from aacm.project import MIN_CUSTOM_ID, CostumeProject
 
 MAX_VERTICES = 65_535
@@ -145,6 +146,8 @@ def _inspect_mesh(path: Path) -> dict:
             "used_bone_ids": set(int(i) for i in np.unique(m.weight_bones[m.weights > 1e-6])),
             "unweighted": int((wsum < 1e-4).sum()),
             "unnormalised": int(((wsum >= 1e-4) & (np.abs(wsum - 1.0) > 1e-2)).sum()),
+            "tri_uv": m.rv_uv[m.triangles].astype(np.float64),
+            "tri_mat": m.tri_material.astype(np.int64),
         }
     c = CostumeChr.read_file(path)
     pos = c.positions
@@ -160,14 +163,22 @@ def _inspect_mesh(path: Path) -> dict:
     bone_names = c.bones.names if c.bones is not None else []
     subs = c.subsets.subsets
     n_mats = int(subs["mat_id"].max()) + 1 if len(subs) else 0
+    n_tris = len(c.indices) // 3
+    tri_mat = np.zeros(n_tris, dtype=np.int64)
+    for s in subs:
+        tri_mat[int(s["first_index"]) // 3:(int(s["first_index"]) + int(s["num_indices"])) // 3] = int(s["mat_id"])
+    tc = c.stream(STREAM_TEXCOORDS)
+    tri_uv = tc.data.astype(np.float64)[c.indices.reshape(-1, 3)] if tc is not None else np.zeros((0, 3, 2), dtype=np.float64)
     return {
         "n_verts": len(pos),
-        "n_tris": len(c.indices) // 3,
+        "n_tris": n_tris,
         "n_materials": n_mats,
         "bone_names": bone_names,
         "used_bone_ids": used_ids,
         "unweighted": int((wsum < 1e-4).sum()),
         "unnormalised": int(((wsum >= 1e-4) & (np.abs(wsum - 1.0) > 1e-2)).sum()),
+        "tri_uv": tri_uv,
+        "tri_mat": tri_mat,
     }
 
 
@@ -290,6 +301,30 @@ def validate(project: CostumeProject, base_dir: Path | None = None, refs_root: P
         if info["unnormalised"] > 0:
             report.add(Level.AUTOFIX, "unnormalised_weights", prefix,
                        f"{info['unnormalised']} vertices have non-unit weight sums (will be renormalised)")
+
+        # Check non-skin costume triangles against the right-hand reserved skin-atlas L-zone
+        tri_uv = info["tri_uv"]
+        tri_mat = info["tri_mat"]
+        if len(tri_uv) > 0 and len(tri_uv) == len(tri_mat):
+            ignored_mats: set[int] = set()
+            if gender in parsed_mtls:
+                for idx, sub in enumerate(parsed_mtls[gender].submaterials):
+                    if sub.is_skin or sub.shader.lower() == "cut":
+                        ignored_mats.add(idx)
+            non_skin_mask = ~np.isin(tri_mat, list(ignored_mats)) if ignored_mats else np.ones(len(tri_mat), dtype=bool)
+            total_non_skin = int(non_skin_mask.sum())
+            if total_non_skin > 0:
+                bad_mask = regions.uv_in_skin_reserved_zone(tri_uv[non_skin_mask, :, 0], tri_uv[non_skin_mask, :, 1]).any(axis=1)
+                bad_tris = int(bad_mask.sum())
+                if bad_tris > 0:
+                    pct = 100.0 * bad_tris / total_non_skin
+                    report.add(
+                        Level.WARNING,
+                        "uv_in_skin_reserved_zone",
+                        prefix,
+                        f"{bad_tris} non-skin triangle(s) ({pct:.1f}%) have UVs in the right-hand reserved skin-atlas zone "
+                        "(U>0.75 top / U>0.875 bottom) — game skin textures may bleed onto costume",
+                    )
 
         # Material slot count check vs template .mtl
         if gender in parsed_mtls:

@@ -107,6 +107,7 @@ def build_parser() -> argparse.ArgumentParser:
     si = sub.add_parser("skeleton-info", help="list base skeleton bones and rope bones for a variant")
     si.add_argument("--target", default="1.2", choices=("1.2", "aac35"))
     si.add_argument("--variant", required=True, help="variant prefix, e.g. nu_f")
+    si.add_argument("--donor", default="", help="optional donor costume code, e.g. sk_library001")
     si.add_argument("--refs", type=Path, help="reference library folder")
     si.add_argument("--json", action="store_true", dest="as_json", help="emit JSON output")
 
@@ -293,7 +294,7 @@ def cmd_validate(args: argparse.Namespace) -> int:
 
 
 def cmd_release(args: argparse.Namespace) -> int:
-    from aacm import package, project as proj
+    from aacm import package, project as proj, validate
 
     p_path = args.project.resolve()
     cp = proj.CostumeProject.load(p_path)
@@ -308,7 +309,13 @@ def cmd_release(args: argparse.Namespace) -> int:
         )
     except Exception as exc:
         if args.as_json:
-            print(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+            err_payload: dict[str, object] = {"ok": False, "error": str(exc)}
+            if isinstance(exc, RuntimeError) and str(exc).startswith("pre-flight validation blocked build"):
+                t_proj = proj.CostumeProject.from_dict(cp.to_dict())
+                t_proj.targets = [args.target]
+                report = validate.validate(t_proj, base_dir=p_path.parent, refs_root=args.refs)
+                err_payload["validation"] = report.to_dict()
+            print(json.dumps(err_payload, indent=2))
         else:
             print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -444,11 +451,26 @@ def cmd_export_aac(args: argparse.Namespace) -> int:
 
 
 def cmd_skeleton_info(args: argparse.Namespace) -> int:
-    from aacm import profiles
+    from aacm import profiles, targets
+    from aacm.chr import CostumeChr
 
     prof = profiles.load_profile(args.target, args.refs)
     sk = prof.base_skeleton(args.variant)
     rope_bones = [b for b in sk.names if b.lower().startswith("rope") or "cloth" in b.lower() or "skirt" in b.lower()]
+
+    donor_code = getattr(args, "donor", "") or targets.DEFAULT_DONOR
+    race, gender = args.variant.split("_", 1)
+    v_folder = targets.Variant(race, gender).folder
+    donor_p = (
+        prof.refs_root / args.target / v_folder / "costume"
+        / f"{args.variant}_{donor_code}" / f"{args.variant}_{donor_code}.chr"
+    )
+    donor_bones: list[str] = []
+    if donor_p.is_file():
+        donor_bones = list(CostumeChr.read_file(donor_p).bones.names)
+    donor_set = set(donor_bones)
+    rope_bones_in_donor = [b for b in rope_bones if b in donor_set]
+
     out = {
         "target": args.target,
         "variant": args.variant,
@@ -456,6 +478,8 @@ def cmd_skeleton_info(args: argparse.Namespace) -> int:
         "bone_count": len(sk.names),
         "bones": list(sk.names),
         "rope_bones": rope_bones,
+        "donor_bones": donor_bones,
+        "rope_bones_in_donor": rope_bones_in_donor,
     }
     if args.as_json:
         print(json.dumps(out, indent=2))
@@ -544,11 +568,16 @@ def cmd_preview_maps(args: argparse.Namespace) -> int:
     df_rgba, _ = package._load_rgba(diff_p, (df_w, df_h))
     slots = regions.slots_from_mtl(tpl_p)
 
+    id_p = cp.resolve_path(gcfg.material_id_map, base_dir)
+    id_rgb = ng.load_image(id_p, mode="RGB") if id_p is not None and id_p.is_file() else None
+
     ddn_w = max(64, int(round(dds.NORMAL.width * scale)))
     ddn_h = max(32, int(round(dds.NORMAL.height * scale)))
     ddn_spec = dds.MapSpec(ddn_w, ddn_h, 1, b"DXT1", dds.NORMAL.cry_flags)
     rm_ddn = regions.build(s_mesh, slots, ddn_w, ddn_h, padding=max(2, int(round(gcfg.normal.padding * scale))))
-    ddn_res = ng.generate(df_rgba[..., :3], rm_ddn, gcfg.normal, ddn_spec)
+    if id_rgb is not None:
+        rm_ddn = regions.apply_material_id_map(rm_ddn, id_rgb)
+    ddn_res = ng.generate(df_rgba[..., :3], rm_ddn, gcfg.normal, ddn_spec, base_dir=base_dir)
     ddn_rgb = np.clip((ddn_res.normals * 0.5 + 0.5) * 255.0 + 0.5, 0, 255).astype(np.uint8)
     ddn_png = out_dir / f"preview_{g}_ddn.png"
     Image.fromarray(ddn_rgb, "RGB").save(ddn_png)
@@ -558,13 +587,18 @@ def cmd_preview_maps(args: argparse.Namespace) -> int:
     sp_h = max(32, int(round(base_sp.height * scale)))
     sp_spec = dds.MapSpec(sp_w, sp_h, 1, b"DXT1", dds.CRY_SRGB)
     rm_sp = regions.build(s_mesh, slots, sp_w, sp_h, padding=max(2, int(round(gcfg.specular.padding * scale))))
-    sp_res = sg.generate(df_rgba[..., :3], ddn_res.normals, rm_sp, gcfg.specular, sp_spec)
+    if id_rgb is not None:
+        rm_sp = regions.apply_material_id_map(rm_sp, id_rgb)
+    sp_res = sg.generate(df_rgba[..., :3], ddn_res.normals, rm_sp, gcfg.specular, sp_spec, base_dir=base_dir)
     sp_rgb = np.clip(sp_res.rgb * 255.0 + 0.5, 0, 255).astype(np.uint8)
     sp_png = out_dir / f"preview_{g}_sp.png"
     Image.fromarray(sp_rgb, "RGB").save(sp_png)
 
     df_png = out_dir / f"preview_{g}_df.png"
     Image.fromarray(df_rgba, "RGBA").save(df_png)
+
+    reg_png = out_dir / f"preview_{g}_regions.png"
+    Image.fromarray(regions.preview(rm_ddn, df_rgba[..., :3]), "RGB").save(reg_png)
 
     out = {
         "ok": True,
@@ -575,7 +609,9 @@ def cmd_preview_maps(args: argparse.Namespace) -> int:
         "diffuse_png": str(df_png),
         "normal_png": str(ddn_png),
         "specular_png": str(sp_png),
+        "regions_png": str(reg_png),
         "tilt_median": round(float(ddn_res.tilt_median), 4),
+        "specular_medians": {k: round(float(v), 4) for k, v in sp_res.medians.items()},
         "warnings": list(ddn_res.warnings) + list(sp_res.warnings),
     }
     if args.as_json:

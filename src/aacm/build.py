@@ -145,6 +145,34 @@ def set_mtl_name(chr_obj: CostumeChr, mtl_name: str) -> int:
     return updated
 
 
+def _check_donor_structure(donor: CostumeChr) -> list[str]:
+    """Validate only the structural donor chunks kept/patched by `_write_mesh_chunks`.
+
+    Some stock CryEngine .chr files ship with minor vertex rounding drift between skin vertices and
+    the render stream (> 2e-5m); because `_write_mesh_chunks` replaces all vertices, streams,
+    Ext2IntMap, and IntFaces from `ExportMesh`, donor geometry drift is harmless while missing
+    structural chunks or streams must still fail fast.
+    """
+    problems: list[str] = []
+    if donor.mesh is None:
+        return ["donor has no Mesh chunk"]
+    if donor.subsets is None:
+        problems.append("donor has no MeshSubsets chunk")
+    if donor.skin_vertices is None or donor.ext2int is None or donor.int_faces is None:
+        problems.append("donor is missing skinning chunks (SkinningInfo / Ext2IntMap / IntFaces)")
+
+    needed = (STREAM_POSITIONS, STREAM_NORMALS, STREAM_TEXCOORDS, STREAM_INDICES, STREAM_TANGENTS, STREAM_BONEMAPPING)
+    for t, cid in enumerate(donor.mesh.stream_chunk_ids):
+        if cid > 0:
+            s = donor.cf.get(cid).parsed
+            if s.stream_type != t:
+                problems.append(f"stream slot {t} holds a type {s.stream_type} stream")
+    for t in needed:
+        if donor.mesh.stream_chunk_ids[t] <= 0:
+            problems.append(f"donor has no stream of type {t}")
+    return problems
+
+
 def build_chr(mesh: ExportMesh, donor: CostumeChr, base: CompiledBones | None = None,
               material_ids: list[int] | None = None, mtl_name: str | None = None) -> tuple[CostumeChr, dict]:
     """Patches `donor` (modified in place and returned) with `mesh`. Returns (chr, report).
@@ -157,8 +185,9 @@ def build_chr(mesh: ExportMesh, donor: CostumeChr, base: CompiledBones | None = 
         raise BuildError("; ".join(problems))
     if donor.bones is None:
         raise BuildError("the donor must be a LOD0 .chr with a bone list")
-    if donor.check():
-        raise BuildError(f"the donor breaks the file rules: {donor.check()}")
+    donor_problems = _check_donor_structure(donor)
+    if donor_problems:
+        raise BuildError(f"the donor breaks the file rules: {donor_problems}")
     V, R = len(mesh.positions), len(mesh.rv_vertex)
     if V > 65535 or R > 65535:
         raise BuildError(f"{max(V, R)} vertices; the 16-bit limit is 65,535")
@@ -195,8 +224,9 @@ def build_lod_chr(mesh: ExportMesh, donor_lod: CostumeChr, lod0_bone_names: list
         raise BuildError("; ".join(problems))
     if donor_lod.bones is not None:
         raise BuildError("LOD donor must not carry a CompiledBones chunk (decision D5)")
-    if donor_lod.check():
-        raise BuildError(f"the LOD donor breaks the file rules: {donor_lod.check()}")
+    donor_problems = _check_donor_structure(donor_lod)
+    if donor_problems:
+        raise BuildError(f"the LOD donor breaks the file rules: {donor_problems}")
     V, R = len(mesh.positions), len(mesh.rv_vertex)
     if V > 65535 or R > 65535:
         raise BuildError(f"{max(V, R)} vertices; the 16-bit limit is 65,535")

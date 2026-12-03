@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import inspect
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -73,6 +74,28 @@ def _write_pak_file(pak_root: Path, pak_path: str, data: bytes, registry: dict[s
     return dest
 
 
+def _load_and_remap_mesh(
+    mesh_p: Path,
+    prof: profiles.TargetProfile,
+    prefix: str,
+) -> tuple[exportdata.ExportMesh, list]:
+    """Load an .npz or .chr mesh and remap any target-incompatible bones via `prof`."""
+    if mesh_p.suffix.lower() == ".npz":
+        em = exportdata.ExportMesh.load(mesh_p)
+    else:
+        em = lod.export_mesh_from_chr(CostumeChr.read_file(mesh_p))
+    return prof.remap_mesh(em, prefix)
+
+
+def _apply_material_id_if_present(rm: regions.RegionMap, id_p: Path | None) -> regions.RegionMap:
+    """Apply an optional RGB material-ID override image onto `rm` at `rm.shape`."""
+    if id_p is None or not id_p.is_file() or not hasattr(regions, "apply_material_id_map"):
+        return rm
+    id_rgb = ng.load_image(id_p, (rm.shape[1], rm.shape[0]), "RGB")
+    updated = regions.apply_material_id_map(rm, id_rgb)
+    return updated if updated is not None else rm
+
+
 def build_release(
     project: CostumeProject,
     target: str,
@@ -105,18 +128,14 @@ def build_release(
     # 1. Load meshes per enabled variant of this target (remapping AAC-only bones for 1.2)
     variant_meshes: dict[str, exportdata.ExportMesh] = {}
     variant_chrs: dict[str, CostumeChr] = {}
+    variant_donors: dict[str, tuple[str, Path, Path]] = {}
     for v in prof.variants:
         vc = project.variants.get(v.prefix)
         if vc is None or not vc.enabled:
             continue
         mesh_p = project.resolve_path(vc.mesh, base_dir)
         assert mesh_p is not None
-        if mesh_p.suffix.lower() == ".npz":
-            em = exportdata.ExportMesh.load(mesh_p)
-        else:
-            em = lod.export_mesh_from_chr(CostumeChr.read_file(mesh_p))
-
-        em, remap_rep = prof.remap_mesh(em, v.prefix)
+        em, remap_rep = _load_and_remap_mesh(mesh_p, prof, v.prefix)
         for entry in remap_rep:
             report.notes.append(
                 f"{target}:{v.prefix} remapped bone {entry.source_bone!r} -> {entry.target_bone!r} "
@@ -131,6 +150,7 @@ def build_release(
             donor_code = targets.DEFAULT_DONOR
             donor_p = refs / target / v.folder / "costume" / f"{v.prefix}_{donor_code}" / f"{v.prefix}_{donor_code}.chr"
         base_p = refs / target / v.folder / "nude" / f"{v.prefix}_base.chr"
+        variant_donors[v.prefix] = (donor_code, donor_p, base_p)
         donor_chr = CostumeChr.read_file(donor_p)
         base_chr = CostumeChr.read_file(base_p) if base_p.is_file() else None
         mtl_stem = f"{v.prefix}_{code}"
@@ -165,13 +185,20 @@ def build_release(
     # 2. Per-gender shared textures (_df, _ddn, _sp) and icon
     active_genders = sorted({p.split("_")[1] for p in variant_chrs})
     gender_tex_paths: dict[str, dict[str, str]] = {}
+    ng_kwargs = {"base_dir": base_dir} if "base_dir" in inspect.signature(ng.generate).parameters else {}
+    sg_kwargs = {"base_dir": base_dir} if "base_dir" in inspect.signature(sg.generate).parameters else {}
     for g in active_genders:
         gcfg = project.genders[g]
         tdir = extras.shared_texture_dir(g, code)
         df_pak = f"{tdir}/nu_{g}_{code}_df.dds"
         ddn_pak = f"{tdir}/nu_{g}_{code}_ddn.dds"
         sp_pak = f"{tdir}/nu_{g}_{code}_sp.dds"
-        gender_tex_paths[g] = {"Diffuse": df_pak, "Normalmap": ddn_pak, "Specular": sp_pak}
+        gender_tex_paths[g] = {
+            "Diffuse": df_pak,
+            "Normalmap": ddn_pak,
+            "Bumpmap": ddn_pak,
+            "Specular": sp_pak,
+        }
 
         diff_p = project.resolve_path(gcfg.diffuse, base_dir)
         assert diff_p is not None
@@ -185,16 +212,19 @@ def build_release(
         assert tpl_p is not None
         slots = regions.slots_from_mtl(tpl_p)
         s_mesh = meshdata.from_chr(variant_chrs[rep_v])
+        id_p = project.resolve_path(getattr(gcfg, "material_id_map", None), base_dir)
 
         rm_ddn = regions.build(s_mesh, slots, dds.NORMAL.width, dds.NORMAL.height, padding=gcfg.normal.padding)
-        ddn_res = ng.generate(df_rgba[..., :3], rm_ddn, gcfg.normal)
+        rm_ddn = _apply_material_id_if_present(rm_ddn, id_p)
+        ddn_res = ng.generate(df_rgba[..., :3], rm_ddn, gcfg.normal, **ng_kwargs)
         _write_pak_file(pak_root, ddn_pak, ddn_res.dds, pak_files)
         for w in ddn_res.warnings:
             report.add(validate.Level.WARNING, "normal_warning", f"{target}:{g}", w)
 
         sp_spec = dds.MapSpec(2048, 1024, 9, b"DXT1", dds.CRY_SRGB) if gcfg.specular.full_res else dds.SPECULAR
         rm_sp = regions.build(s_mesh, slots, sp_spec.width, sp_spec.height, padding=gcfg.specular.padding)
-        sp_res = sg.generate(df_rgba[..., :3], ddn_res.normals, rm_sp, gcfg.specular, sp_spec)
+        rm_sp = _apply_material_id_if_present(rm_sp, id_p)
+        sp_res = sg.generate(df_rgba[..., :3], ddn_res.normals, rm_sp, gcfg.specular, sp_spec, **sg_kwargs)
         _write_pak_file(pak_root, sp_pak, sp_res.dds, pak_files)
         for w in sp_res.warnings:
             report.add(validate.Level.WARNING, "specular_warning", f"{target}:{g}", w)
@@ -204,6 +234,26 @@ def build_release(
             icon_rgba, _ = _load_rgba(icon_p, (dds.ICON.width, dds.ICON.height))
             icon_pak = f"game/ui/icon/costume_set/nu_{g}_{code}.dds"
             _write_pak_file(pak_root, icon_pak, dds.write_icon(icon_rgba), pak_files)
+
+        # Extras binary DDS textures (dye mask, dyeing diffuse fallback, colour variant diffuses)
+        if project.extras.dyeing:
+            mask_p = project.resolve_path(gcfg.dye_mask, base_dir)
+            if mask_p and mask_p.is_file():
+                mask_rgba, _ = _load_rgba(mask_p, (dds.DIFFUSE.width, dds.DIFFUSE.height))
+                mask_bytes = dds.write_diffuse(mask_rgba[..., :3], None)
+                _write_pak_file(pak_root, extras.default_dye_mask_path(g, code), mask_bytes, pak_files)
+            dyeing_df_pak = f"{tdir}/nu_{g}_{code}_dyeing_df.dds"
+            if dyeing_df_pak not in pak_files:
+                _write_pak_file(pak_root, dyeing_df_pak, df_bytes, pak_files)
+
+        for cv in project.extras.colour_variants:
+            cv_rel = cv.diffuse_f if g == "f" else cv.diffuse_m
+            cv_p = project.resolve_path(cv_rel, base_dir)
+            if cv_p and cv_p.is_file():
+                cv_rgba, cv_alpha = _load_rgba(cv_p, (dds.DIFFUSE.width, dds.DIFFUSE.height))
+                cv_bytes = dds.write_diffuse(cv_rgba[..., :3], cv_rgba[..., 3] if cv_alpha else None)
+                suf = cv.suffix.lstrip("_")
+                _write_pak_file(pak_root, f"{tdir}/nu_{g}_{code}_{suf}_df.dds", cv_bytes, pak_files)
 
     # 3. Per-variant .mtl + optional extras
     for prefix in variant_chrs:
@@ -239,7 +289,39 @@ def build_release(
             for p_rel, raw in cb.files.items():
                 _write_pak_file(pak_root, p_rel, raw, pak_files)
         if project.extras.hood.enabled and prefix in project.extras.hood.meshes:
-            hb = extras.build_hood_variant(prefix, code)
+            hood_p = project.resolve_path(project.extras.hood.meshes[prefix], base_dir)
+            hood_chr_bytes: bytes | None = None
+            hood_lod1_bytes: bytes | None = None
+            hood_lod2_bytes: bytes | None = None
+            if hood_p and hood_p.is_file():
+                hood_em, _ = _load_and_remap_mesh(hood_p, prof, prefix)
+                donor_code, donor_p, base_p = variant_donors[prefix]
+                donor_chr = CostumeChr.read_file(donor_p)
+                base_chr = CostumeChr.read_file(base_p) if base_p.is_file() else None
+                mtl_stem = f"{prefix}_{code}"
+                hood_chr, _ = build.build_chr(
+                    hood_em, donor_chr, base_chr.bones if base_chr else None, mtl_name=mtl_stem
+                )
+                hood_chr_bytes = hood_chr.cf.to_bytes()
+                if do_lods:
+                    d1 = lod.find_lod_donor(target, prefix, donor_code, 1, refs)
+                    d2 = lod.find_lod_donor(target, prefix, donor_code, 2, refs)
+                    if d1 is not None or d2 is not None:
+                        hood_lods = lod.generate_lods(
+                            hood_em, hood_chr, d1, d2,
+                            ratios=(project.lods.lod1_ratio, project.lods.lod2_ratio),
+                            mtl_name=mtl_stem,
+                        )
+                        if 1 in hood_lods:
+                            hood_lod1_bytes = hood_lods[1][0].cf.to_bytes()
+                        if 2 in hood_lods:
+                            hood_lod2_bytes = hood_lods[2][0].cf.to_bytes()
+            hb = extras.build_hood_variant(
+                prefix, code,
+                hood_chr_bytes=hood_chr_bytes,
+                hood_lod1_bytes=hood_lod1_bytes,
+                hood_lod2_bytes=hood_lod2_bytes,
+            )
             for p_rel, raw in hb.files.items():
                 _write_pak_file(pak_root, p_rel, raw, pak_files)
 

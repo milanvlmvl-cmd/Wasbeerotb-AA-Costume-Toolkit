@@ -12,21 +12,13 @@ import bpy
 from bpy.app.handlers import persistent
 from bpy.props import EnumProperty, StringProperty
 
-from . import cli_bridge, scene_ops, sync
+from . import cli_bridge, common, scene_ops, sync
 
-STUDIO_WORKSPACE_NAME = "AA Costume Studio"
-
-
-def get_prefs(context=None):
-    ctx = context or bpy.context
-    if not ctx or not getattr(ctx, "preferences", None):
-        return None
-    addon = ctx.preferences.addons.get(__package__)
-    return addon.preferences if addon else None
+get_prefs = common.get_prefs
 
 
 def detect_setup_status(context=None) -> dict:
-    """Auto-detect whether `aacm` CLI and at least one extracted `refs/<target>/manifest.json` exist."""
+    """Auto-detect whether `aacm` CLI, extracted refs, 1.2 DB, and `paktool` exist."""
     prefs = get_prefs(context)
     exe_cfg = prefs.aacm_executable if prefs else ""
     refs_cfg = prefs.refs_dir if prefs else ""
@@ -41,6 +33,29 @@ def detect_setup_status(context=None) -> dict:
         ver = cli_bridge.get_version(exe_cfg)
         cli_ok = not ver.startswith("error:")
 
+    has_12_db = False
+    has_paktool = False
+    try:
+        cli_bridge.ensure_aacm_importable()
+        from aacm import config, pak
+
+        has_12_db = any(p.is_file() for p in config.db_paths())
+        has_paktool = pak.paktool_path().is_file()
+    except Exception:
+        pass
+
+    missing_items: list[str] = []
+    if not cli_ok:
+        missing_items.append("aacm CLI")
+    if not has_12:
+        missing_items.append("1.2 refs (refs/1.2/manifest.json)")
+    if not has_aac:
+        missing_items.append("AAClassic 3.5 refs (refs/aac35/manifest.json)")
+    if not has_12_db:
+        missing_items.append("1.2 client DB (compact.sqlite3)")
+    if not has_paktool:
+        missing_items.append("paktool binary")
+
     configured = cli_ok and (has_12 or has_aac)
     return {
         "configured": configured,
@@ -49,6 +64,9 @@ def detect_setup_status(context=None) -> dict:
         "refs_dir": str(refs),
         "has_12": has_12,
         "has_aac": has_aac,
+        "has_12_db": has_12_db,
+        "has_paktool": has_paktool,
+        "missing_items": missing_items,
     }
 
 
@@ -132,13 +150,13 @@ def _configure_viewport_for_studio(
             continue
         # Always keep our AA Costume right panel open
         space.show_region_ui = True
-        # Hide left tool shelf and secondary tool header
-        space.show_region_toolbar = not minimal_mode
+        in_edit_or_paint = getattr(bpy.context, "mode", "OBJECT") != "OBJECT"
+        space.show_region_toolbar = (not minimal_mode) or in_edit_or_paint
         if hasattr(space, "show_region_tool_header"):
-            space.show_region_tool_header = False
-        # In START / MODIFY mode, hide the entire cluttered 3D Viewport top header!
+            space.show_region_tool_header = (not minimal_mode) or in_edit_or_paint
+        # Always keep the top header visible so the Object/Edit/Sculpt/Paint mode selector is never hidden
         if hasattr(space, "show_region_header"):
-            space.show_region_header = not minimal_mode
+            space.show_region_header = True
         if hasattr(space, "show_region_hud"):
             space.show_region_hud = False
 
@@ -217,6 +235,9 @@ def _deferred_launch_setup() -> None:
 
 @persistent
 def _on_load_post(_dummy):
+    from . import live_preview
+
+    live_preview.clear_previews()
     if getattr(bpy.app, "background", False):
         return
     if not bpy.app.timers.is_registered(_deferred_launch_setup):
@@ -242,6 +263,23 @@ class AACM_OT_set_workflow_mode(bpy.types.Operator):
     def execute(self, context):
         p = context.scene.aacm
         p.workflow_mode = self.mode
+        if self.mode == "MODIFY":
+            p.show_modeling_tools = False
+            p.show_paint_bake = False
+            p.show_variant_matrix = False
+            if not p.costume_json:
+                p.show_donor_browser = True
+        elif self.mode == "SCRATCH":
+            p.show_modeling_tools = True
+            p.show_paint_bake = True
+            p.show_variant_matrix = True
+        elif self.mode == "CLASSIC":
+            p.show_modeling_tools = True
+            p.show_paint_bake = True
+            p.show_variant_matrix = True
+            p.show_advanced_ids = True
+            p.show_advanced_lods = True
+
         activate_studio_workspace(context, simplify_layout=bool(p.simplify_blender_ui))
 
         # Auto-load the 212-costume Donor Browser when entering Modify mode
@@ -347,16 +385,8 @@ class AACM_OT_toggle_uv_view(bpy.types.Operator):
             uv_area = new_areas[0]
             uv_area.type = "IMAGE_EDITOR"
             uv_area.ui_type = "UV"
-            p = context.scene.aacm
-            gp = p.gender_f if p.active_gender == "f" else p.gender_m
-            if gp.diffuse:
-                from . import variant_ops
-                dp = variant_ops.resolve_project_path(context.scene, gp.diffuse)
-                if dp and dp.is_file() and dp.suffix.lower() != ".dds":
-                    img = bpy.data.images.load(str(dp), check_existing=True)
-                    for sp in uv_area.spaces:
-                        if sp.type == "IMAGE_EDITOR":
-                            sp.image = img
+            from . import live_preview
+            live_preview.sync_uv_editor_image(context.scene)
             context.scene.aacm.uv_view_open = True
         return {"FINISHED"}
 
@@ -430,6 +460,7 @@ class AACM_OT_auto_transfer_nude_weights(bpy.types.Operator):
                 amod.object = arm
 
         scene.aacm.last_status = f"Copied body weights from {nude.name} -> {costume.name}"
+        common.redraw_viewports(context)
         self.report({"INFO"}, scene.aacm.last_status)
         return {"FINISHED"}
 
@@ -451,8 +482,12 @@ class AACM_OT_quick_setup(bpy.types.Operator):
     def invoke(self, context, event):
         return context.window_manager.invoke_props_dialog(self, width=480)
 
-    def _save_local_config(self) -> list[str]:
-        cfg_path = cli_bridge.DEFAULT_REPO_ROOT / "aacm.local.json"
+    def _save_local_config(self, context=None) -> list[str]:
+        prefs = common.get_prefs(context)
+        exe = prefs.aacm_executable if prefs else ""
+        refs_cfg = prefs.refs_dir if prefs else ""
+        cfg_path = cli_bridge.find_local_config_path(exe, refs_cfg)
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
         data = {}
         if cfg_path.is_file():
             try:
@@ -475,7 +510,7 @@ class AACM_OT_quick_setup(bpy.types.Operator):
         if not self._targets:
             return False
         self._current_target = self._targets.pop(0)
-        prefs = get_prefs(context)
+        prefs = common.get_prefs(context)
         exe = prefs.aacm_executable if prefs else ""
         p.busy_active = True
         p.busy_label = f"Extracting {self._current_target} reference library from game_pak..."
@@ -484,13 +519,13 @@ class AACM_OT_quick_setup(bpy.types.Operator):
         return True
 
     def execute(self, context):
-        targets = self._save_local_config()
+        targets = self._save_local_config(context)
         if not targets:
             self.report({"ERROR"}, "Select at least one game_pak file (1.2 or read-only AAClassic 3.5 copy)")
             return {"CANCELLED"}
 
         if getattr(bpy.app, "background", False):
-            prefs = get_prefs(context)
+            prefs = common.get_prefs(context)
             exe = prefs.aacm_executable if prefs else ""
             for t in targets:
                 res = cli_bridge.run_aacm(["refs", "build", "--target", t], executable=exe, timeout=300)
@@ -516,6 +551,11 @@ class AACM_OT_quick_setup(bpy.types.Operator):
         p = context.scene.aacm
         wm = context.window_manager
         if self._proc is None:
+            if self._timer is not None:
+                wm.event_timer_remove(self._timer)
+                self._timer = None
+            wm.progress_end()
+            p.busy_active = False
             return {"CANCELLED"}
         rc = self._proc.poll()
         if rc is None:

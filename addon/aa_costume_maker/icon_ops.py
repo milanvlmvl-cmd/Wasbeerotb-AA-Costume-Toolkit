@@ -9,7 +9,7 @@ import bpy
 from bpy.props import IntProperty, StringProperty
 from mathutils import Vector
 
-from . import scene_ops, sync, variant_ops
+from . import common, pose_ops, preview_shader, scene_ops, sync
 
 
 def _pick_render_engine(scene: bpy.types.Scene) -> str:
@@ -28,9 +28,37 @@ def _pick_render_engine(scene: bpy.types.Scene) -> str:
     return scene.render.engine
 
 
-def _compute_world_bbox(obj: bpy.types.Object) -> tuple[Vector, Vector]:
-    """Return (min_corner, max_corner) of `obj` in world space."""
-    corners = [obj.matrix_world @ Vector(corner) for corner in obj.bound_box]
+def _active_gender_slots(obj: bpy.types.Object):
+    scene = getattr(bpy.context, "scene", None)
+    if scene is None or not hasattr(scene, "aacm"):
+        return None
+    return common.active_gender_props(scene).slots
+
+
+def _compute_world_bbox(obj: bpy.types.Object, slots=None) -> tuple[Vector, Vector]:
+    """Return (min_corner, max_corner) of `obj` in world space, excluding `Shader='Cut'` polygons."""
+    mesh = obj.data
+    mats = getattr(mesh, "materials", ()) or ()
+    if slots is None:
+        slots = _active_gender_slots(obj)
+
+    vert_indices: set[int] = set()
+    if hasattr(mesh, "polygons") and len(mesh.polygons) > 0:
+        for poly in mesh.polygons:
+            mat_idx = poly.material_index
+            mat = mats[mat_idx] if 0 <= mat_idx < len(mats) else None
+            slot = slots[mat_idx] if (slots is not None and 0 <= mat_idx < len(slots)) else None
+            if common.is_cut_slot(mat, slot):
+                continue
+            vert_indices.update(poly.vertices)
+
+    if vert_indices:
+        mw = obj.matrix_world
+        verts = mesh.vertices
+        corners = [mw @ verts[vi].co for vi in vert_indices]
+    else:
+        corners = [obj.matrix_world @ Vector(corner) for corner in obj.bound_box]
+
     min_v = Vector((
         min(c.x for c in corners),
         min(c.y for c in corners),
@@ -44,26 +72,66 @@ def _compute_world_bbox(obj: bpy.types.Object) -> tuple[Vector, Vector]:
     return min_v, max_v
 
 
+def _find_icon_mesh(scene, gender: str, variant: str = "") -> bpy.types.Object | None:
+    """Find a costume mesh strictly matching `gender` (never cross-gender)."""
+    active_g = common.active_gender(scene)
+    if variant:
+        cand = scene_ops.find_scene_costume_mesh(variant)
+        if cand is not None:
+            cv = str(cand.get("aacm_variant") or "")
+            if cv == variant or cv.endswith(f"_{gender}") or (not cv and gender == active_g):
+                return cand
+        return None
+
+    col = bpy.data.collections.get("AA Costume")
+    if col:
+        for obj in col.objects:
+            if obj.type == "MESH" and str(obj.get("aacm_variant") or "").endswith(f"_{gender}"):
+                return obj
+        if gender == active_g:
+            for obj in col.objects:
+                if obj.type == "MESH" and not obj.get("aacm_variant"):
+                    return obj
+
+    if gender == active_g:
+        cand = scene_ops.find_scene_costume_mesh()
+        if cand is not None:
+            cv = str(cand.get("aacm_variant") or "")
+            if not cv or cv.endswith(f"_{gender}"):
+                return cand
+    return None
+
+
 class AACM_OT_render_icon(bpy.types.Operator):
     bl_idname = "aacm.render_icon"
     bl_label = "Render 40x40 Icon"
-    bl_description = "Render a 40x40 RGBA PNG icon of the active costume mesh and assign it to the active gender"
+    bl_description = "Render a 40x40 RGBA PNG icon of the active costume mesh and assign it to the target gender"
 
     output_path: StringProperty(name="Output Path", default="", subtype="FILE_PATH")
     size: IntProperty(name="Size", default=40, min=40, max=256)
+    gender: StringProperty(name="Gender", default="")
+    variant: StringProperty(name="Variant", default="")
 
     def execute(self, context):
         scene = context.scene
         p = scene.aacm
 
-        mesh_obj = scene_ops.find_scene_costume_mesh()
+        gender = self.gender.strip().lower()
+        if gender not in ("f", "m") and self.variant and "_" in self.variant:
+            vg = self.variant.rsplit("_", 1)[-1].lower()
+            if vg in ("f", "m"):
+                gender = vg
+        if gender not in ("f", "m"):
+            gender = common.active_gender(scene)
+
+        mesh_obj = _find_icon_mesh(scene, gender, self.variant.strip())
         if mesh_obj is None:
-            self.report({"ERROR"}, "No active costume mesh found in 'AA Costume' collection")
+            self.report({"ERROR"}, f"No costume mesh for gender '{gender}' found in 'AA Costume' collection")
             return {"CANCELLED"}
 
-        gender = p.active_gender if p.active_gender in ("f", "m") else "f"
         if self.output_path:
-            out_path = Path(self.output_path).resolve()
+            resolved_out = common.resolve_project_path(scene, self.output_path)
+            out_path = resolved_out if resolved_out is not None else Path(self.output_path).resolve()
         elif p.costume_json:
             proj_dir = Path(p.costume_json).resolve().parent
             out_path = proj_dir / "textures" / f"icon_{gender}.png"
@@ -72,16 +140,6 @@ class AACM_OT_render_icon(bpy.types.Operator):
             return {"CANCELLED"}
 
         out_path.parent.mkdir(parents=True, exist_ok=True)
-
-        # Compute world-space bounding box of the costume mesh.
-        # ArcheAge skin-frame characters face -Y, so place camera at (cx, min_y - dist, cz) looking toward +Y.
-        min_v, max_v = _compute_world_bbox(mesh_obj)
-        width = max(max_v.x - min_v.x, 0.01)
-        height = max(max_v.z - min_v.z, 0.01)
-        cx = 0.5 * (min_v.x + max_v.x)
-        cy = 0.5 * (min_v.y + max_v.y)
-        cz = min_v.z + 0.60 * height
-        target = Vector((cx, cy, cz))
 
         # Save scene render settings
         render = scene.render
@@ -107,12 +165,42 @@ class AACM_OT_render_icon(bpy.types.Operator):
                 hidden_nude.append((obj, obj.hide_render))
                 obj.hide_render = True
 
+        # Ensure Cut volumes are hidden during icon render (even if show_cut_volumes=True)
+        show_cut_was_on = bool(p.show_cut_volumes)
+        gp = p.gender_f if gender == "f" else p.gender_m
+        cut_mats_to_restore: list[bpy.types.Material] = []
+        for idx, mat in enumerate(mesh_obj.data.materials):
+            if mat is None:
+                continue
+            slot = gp.slots[idx] if idx < len(gp.slots) else None
+            if common.is_cut_slot(mat, slot):
+                preview_shader.build_cut_material_nodes(mat, show_cut_volumes=False)
+                if show_cut_was_on:
+                    cut_mats_to_restore.append(mat)
+
+        # Reset armature pose temporarily so icons are always framed in bind pose
+        arm = scene_ops.find_scene_armature()
+        saved_pose = pose_ops.get_pose_state(arm) if arm is not None else None
+        if arm is not None:
+            pose_ops.reset_pose(arm)
+            context.view_layer.update()
+
         cam_data = None
         cam_obj = None
         light_data = None
         light_obj = None
 
         try:
+            # Compute world-space bounding box of non-Cut polygons in bind pose.
+            # ArcheAge skin-frame characters face -Y, so place camera at (cx, min_y - dist, cz) looking toward +Y.
+            min_v, max_v = _compute_world_bbox(mesh_obj, slots=gp.slots)
+            width = max(max_v.x - min_v.x, 0.01)
+            height = max(max_v.z - min_v.z, 0.01)
+            cx = 0.5 * (min_v.x + max_v.x)
+            cy = 0.5 * (min_v.y + max_v.y)
+            cz = min_v.z + 0.60 * height
+            target = Vector((cx, cy, cz))
+
             # Create temporary camera framed on upper torso / full body
             cam_data = bpy.data.cameras.new("AACM_IconCam_Tmp")
             cam_data.lens = 50.0
@@ -160,6 +248,14 @@ class AACM_OT_render_icon(bpy.types.Operator):
             self.report({"ERROR"}, f"Icon render failed: {exc}")
             return {"CANCELLED"}
         finally:
+            # Restore pose and cut volume overlays
+            if arm is not None and saved_pose is not None:
+                pose_ops.restore_pose_state(arm, saved_pose)
+                context.view_layer.update()
+
+            for mat in cut_mats_to_restore:
+                preview_shader.build_cut_material_nodes(mat, show_cut_volumes=True)
+
             # Restore render settings
             render.engine = saved_engine
             render.resolution_x = saved_res_x
@@ -196,8 +292,7 @@ class AACM_OT_render_icon(bpy.types.Operator):
             self.report({"ERROR"}, f"Expected rendered icon was not created: {out_path}")
             return {"CANCELLED"}
 
-        gp = p.gender_f if gender == "f" else p.gender_m
-        rel_path = variant_ops.make_relative_to_project(scene, out_path)
+        rel_path = common.make_relative_to_project(scene, out_path)
         with sync.suppress_sync():
             gp.icon = rel_path
             p.last_status = f"Rendered {self.size}x{self.size} icon -> {rel_path}"

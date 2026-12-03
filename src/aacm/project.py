@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +28,7 @@ class GenderConfig:
     icon: str | None = None
     template_mtl: str | None = None
     dye_mask: str | None = None
+    material_id_map: str | None = None
     normal: ng.NormalSettings = field(default_factory=ng.NormalSettings)
     specular: sg.SpecularSettings = field(default_factory=sg.SpecularSettings)
 
@@ -41,6 +42,7 @@ class VariantConfig:
     heel_offset_height: float = 0.0
     detail: int = 0xE000
     enabled: bool = True
+    hidden_parts: list[int] = field(default_factory=list)
 
 
 @dataclass
@@ -140,11 +142,16 @@ class CostumeProject:
                 icon=gd.get("icon"),
                 template_mtl=gd.get("template_mtl"),
                 dye_mask=gd.get("dye_mask"),
+                material_id_map=gd.get("material_id_map"),
                 normal=n_cfg,
                 specular=s_cfg,
             )
 
-        variants = {k: VariantConfig(**v) for k, v in data.get("variants", {}).items()}
+        variant_fields = {f.name for f in fields(VariantConfig)}
+        variants = {
+            k: VariantConfig(**{fk: fv for fk, fv in v.items() if fk in variant_fields})
+            for k, v in data.get("variants", {}).items()
+        }
 
         return cls(
             code=data.get("code", ""),

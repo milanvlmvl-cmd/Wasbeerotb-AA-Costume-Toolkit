@@ -13,6 +13,7 @@ Rules measured on the game files (1.2 and AAClassic):
 
 from __future__ import annotations
 
+import struct
 import zlib
 
 import numpy as np
@@ -22,6 +23,11 @@ from aacm.chunks import BONE_DTYPE, STREAM_BONEMAPPING, CompiledBones
 
 MAX_SUBSET_BONES = 128
 MAX_INFLUENCES = 4
+_PB_HEADER_SIZE = 32
+_PB_ENTITY_SIZE = 152  # BoneID(4) + ParentID(4) + nChildren(4) + ControllerID(4) + prop(32) + BONE_PHYSICS(104)
+_PB_EMPTY_PROP = b"\x00" * 32
+_PB_EMPTY_PHYS = struct.pack("<ii", -1, -1) + b"\x00" * 96
+_BLOCKED_REMAP_CHUNKS = ("BonesBoxes", "CompiledMorphTargets")
 
 
 class SkeletonError(ValueError):
@@ -79,6 +85,59 @@ def name_bytes(name: str) -> np.ndarray:
     return np.frombuffer(raw.ljust(48, b"\0"), dtype="u1")
 
 
+def _rebuild_physical_bones(chr_: CostumeChr) -> None:
+    """Rebuild CompiledPhysicalBones (v0x800) in DFS order after CompiledBones changes.
+
+    Existing bones keep their exact prop[32] and BONE_PHYSICS (including nPhysGeom chunk IDs referencing
+    CompiledPhysicalProxies, which are keyed by ChunkID rather than CompiledBones index). Newly added bones
+    receive an empty BONE_PHYSICS entry (nPhysGeom=-1, flags=-1).
+    """
+    pb_chunks = chr_.cf.by_type("CompiledPhysicalBones")
+    if not pb_chunks or chr_.bones is None:
+        return
+    bones = chr_.bones
+    parents = bones.parents
+    kids = children_of(parents)
+    cids = [int(c) for c in bones.bones["controller_id"]]
+    roots = [i for i, p in enumerate(parents) if p is None]
+    if len(roots) != 1:
+        raise SkeletonError(f"expected one root bone, found {len(roots)}")
+
+    # Pre-order DFS traversal matching CryEngine's BONE_ENTITY storage order
+    dfs_order: list[int] = []
+
+    def _dfs(i: int) -> None:
+        dfs_order.append(i)
+        for k in kids[i]:
+            _dfs(k)
+
+    _dfs(roots[0])
+    dfs_index = {cb_idx: dfs_idx for dfs_idx, cb_idx in enumerate(dfs_order)}
+
+    for ch in pb_chunks:
+        body = ch.body
+        if len(body) < _PB_HEADER_SIZE or (len(body) - _PB_HEADER_SIZE) % _PB_ENTITY_SIZE != 0:
+            raise SkeletonError(f"CompiledPhysicalBones has unexpected size {len(body)}")
+        hdr = body[:_PB_HEADER_SIZE]
+        n_old = (len(body) - _PB_HEADER_SIZE) // _PB_ENTITY_SIZE
+        existing: dict[int, tuple[bytes, bytes]] = {}
+        for i in range(n_old):
+            off = _PB_HEADER_SIZE + i * _PB_ENTITY_SIZE
+            _, _, _, cid = struct.unpack_from("<iiiI", body, off)
+            existing[cid] = (body[off + 16 : off + 48], body[off + 48 : off + _PB_ENTITY_SIZE])
+
+        out = bytearray(hdr)
+        for dfs_idx, cb_idx in enumerate(dfs_order):
+            p_cb = parents[cb_idx]
+            p_dfs = dfs_index[p_cb] if p_cb is not None else -1
+            cid = cids[cb_idx]
+            prop, phys = existing.get(cid, (_PB_EMPTY_PROP, _PB_EMPTY_PHYS))
+            out.extend(struct.pack("<iiiI", dfs_idx, p_dfs, len(kids[cb_idx]), cid))
+            out.extend(prop)
+            out.extend(phys)
+        ch.body = bytes(out)
+
+
 def add_bones(chr_: CostumeChr, base: CompiledBones, names: list[str]) -> tuple[list[str], np.ndarray]:
     """Adds bones (and any missing ancestors) from the base skeleton to a LOD0 .chr.
 
@@ -88,7 +147,7 @@ def add_bones(chr_: CostumeChr, base: CompiledBones, names: list[str]) -> tuple[
     bones = chr_.bones
     if bones is None:
         raise SkeletonError("this .chr has no bone list (LOD files don't); add bones to LOD0")
-    for blocked in ("CompiledPhysicalBones", "CompiledPhysicalProxies", "BonesBoxes", "CompiledMorphTargets"):
+    for blocked in _BLOCKED_REMAP_CHUNKS:
         if chr_.cf.by_type(blocked):
             raise SkeletonError(f"{blocked} refers to bone indices; renumbering it is not supported yet")
 
@@ -123,6 +182,7 @@ def add_bones(chr_: CostumeChr, base: CompiledBones, names: list[str]) -> tuple[
     bones.bones = new_records
     remap = remap[: len(have)]  # old (pre-add) index -> new index
     apply_bone_remap(chr_, remap)
+    _rebuild_physical_bones(chr_)
     return wanted, remap
 
 
@@ -132,7 +192,7 @@ def apply_bone_remap(chr_: CostumeChr, remap: np.ndarray) -> None:
     Use it on LOD1/LOD2 files after `add_bones` changed LOD0's bone order: LOD files have no bone list of
     their own and index LOD0's (measured: 99% / 94% of LOD vertices match LOD0's bones that way).
     """
-    for blocked in ("CompiledPhysicalBones", "CompiledPhysicalProxies", "BonesBoxes", "CompiledMorphTargets"):
+    for blocked in _BLOCKED_REMAP_CHUNKS:
         if chr_.cf.by_type(blocked):
             raise SkeletonError(f"{blocked} refers to bone indices; renumbering it is not supported yet")
     sv = chr_.skin_vertices

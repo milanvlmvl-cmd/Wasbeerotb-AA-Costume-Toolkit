@@ -17,9 +17,11 @@ from . import (
     pose_ops,
     preflight_ops,
     preview_shader,
+    project_ops,
     props,
     release_ops,
     scene_ops,
+    ui_lists,
     variant_ops,
     wizard_ops,
     workspace_ops,
@@ -28,7 +30,7 @@ from . import (
 bl_info = {
     "name": "AA Costume Maker",
     "author": "ArcheAge Costume Maker",
-    "version": (0, 6, 0),
+    "version": (0, 7, 0),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > AA Costume",
     "description": "Author & modify ArcheAge 1.2 & AAClassic 3.5 costumes backed by the `aacm` CLI",
@@ -82,6 +84,8 @@ ALL_CLASSES = (
     *parts_ops.CLASSES,
     *live_preview.CLASSES,
     *drop_ops.CLASSES,
+    *project_ops.CLASSES,
+    *ui_lists.CLASSES,
     *panels.CLASSES,
 )
 
