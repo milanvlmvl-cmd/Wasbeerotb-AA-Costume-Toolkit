@@ -52,16 +52,6 @@ jobs:
             ext: ""
             archive: tar.gz
             install_doc: docs/install-linux.md
-          - os: macos-14
-            rid: osx-arm64
-            ext: ""
-            archive: tar.gz
-            install_doc: docs/install-macos.md
-          - os: macos-13
-            rid: osx-x64
-            ext: ""
-            archive: tar.gz
-            install_doc: docs/install-macos.md
 
     steps:
       - uses: actions/checkout@v4

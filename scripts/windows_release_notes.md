@@ -10,4 +10,4 @@ Close Blender before you run setup. Run the setup program again from the Start m
 
 ## Other systems
 
-Linux and macOS archives are included when those builds succeeded. See the install guide inside each archive.
+The Linux archive is included when that build succeeded. macOS is not part of this release.
