@@ -121,12 +121,15 @@ def test_native_replay_matches_affine_and_refits_missing_race(tmp_path: Path):
     manifest = _manifest()
     master = _part(spec, _mesh())
     parts = {variant: None for variant in spec.variants}
-    parts["nu_f"] = (master,)
+    parts["nu_f"] = (master, master)
     result = propagate(spec, parts, manifest, neutral_dir=tmp_path / "handoff")
     plans = {plan.variant: plan for plan in result.plans}
     assert len(plans) == 8
     assert plans["nu_f"].strategy == "native_uv_replay"
     assert plans["nu_f"].visual_inspection is False
+    nu = next(item for item in result.results if item.variant == "nu_f")
+    assert nu.triangle_count == 2
+    assert int(result.lods["nu_f"][0].neck_ring.shape[0]) >= 1
     assert plans["fe_m"].strategy == "master_refit"
     assert plans["fe_m"].visual_inspection is True
     replayed = replay_loop_uv(master.mesh.loop_uv, "boots", manifest)
@@ -234,7 +237,7 @@ def test_lod_keeps_neck_seam_and_material_boundary():
     assert int(lod2.neck_ring.sum()) == 2
     assert set(lod1.bone_names) <= {"Bip01 Pelvis"}
     assert set(lod2.bone_names) <= {"Bip01 Pelvis"}
-    assert lod1.mtl_name == lod2.mtl_name == "nu_f_sk_kitbash001.mtl"
+    assert lod1.mtl_name == lod2.mtl_name == "nu_f_sk_kitbash001"
     assert len(set(lod1.face_material.tolist())) == 2
     assert uv_parity_delta(uv_a, _manifest(), "missing") == float("inf")
 
@@ -244,6 +247,13 @@ def test_icon_is_48_and_missing_sqlite_is_loud(tmp_path: Path):
     rgb[..., 0] = 255
     blob = generate_icon(rgb)
     assert blob.startswith(b"DDS ")
+    odd = np.zeros((50, 64, 3), dtype=np.uint8)
+    odd[..., 1] = 200
+    from kitbash.propagate import icon_rgba_from_diffuse
+
+    icon = icon_rgba_from_diffuse(odd)
+    assert icon.shape == (48, 48, 4)
+    assert int(icon[..., 1].mean()) > 100
     spec = _spec()
     with pytest.raises(PropagateError, match="does not exist"):
         database_handoff(
@@ -318,6 +328,23 @@ def test_examples_parse_and_cli_refuses_a_blind_swap(tmp_path: Path):
     assert main(["profile"]) == 2
 
 
+def test_build_uses_kitbash_root_env(tmp_path: Path, monkeypatch):
+    from kitbash.cli import main
+
+    root = tmp_path / "unpack"
+    root.mkdir()
+    monkeypatch.setenv("KITBASH_ROOT_12", str(root))
+    recipe = tmp_path / "recipe.yaml"
+    recipe.write_text(
+        (Path(__file__).resolve().parents[1] / "examples" / "kitbash" / "mode_a_armor.yaml").read_text(
+            encoding="utf-8"
+        ),
+        encoding="utf-8",
+    )
+    # The root exists, so this is an ingest failure (1), not the missing-root exit (2).
+    assert main(["build", "--recipe", str(recipe), "--out", str(tmp_path / "out")]) == 1
+
+
 def test_decimate_rejects_a_ratio_that_would_hide_failure():
     positions = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
     faces = np.array([[0, 1, 2]])
@@ -334,5 +361,5 @@ def test_decimate_rejects_a_ratio_that_would_hide_failure():
             ["Bip01 Pelvis"],
             ratio=0.0,
             level=1,
-            mtl_name="nu_f_sk_kitbash001.mtl",
+            mtl_name="nu_f_sk_kitbash001",
         )

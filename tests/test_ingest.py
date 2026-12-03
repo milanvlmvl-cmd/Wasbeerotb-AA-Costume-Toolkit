@@ -430,6 +430,19 @@ def test_humanskin_and_ferre_fur_strip():
     fe = strip_humanskin(mesh, race="fe")
     assert fe.material_shaders == ["Cloth"]
     assert len(fe.faces) == 1
+    trim = _mesh(
+        positions[:3],
+        faces[:1],
+        ["Bip01 Pelvis"],
+        ids[:3],
+        weights[:3],
+        materials=["furtrim"],
+        shaders=["Cloth"],
+        face_material=np.array([0]),
+    )
+    kept = strip_humanskin(trim, race="fe")
+    assert kept.material_names == ["furtrim"]
+    assert len(kept.faces) == 1
 
 
 def test_by_bones_dominant_group():

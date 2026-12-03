@@ -745,9 +745,8 @@ def _is_skin_slot(name: str, shader: str, race: str) -> bool:
         return True
     if shader_l == "" and name_l == "skin":
         return True
-    if race == "fe":
-        if shader_l == "fur" or "fur" in shader_l or "fur" in name_l or name_l == "skin":
-            return True
+    if race == "fe" and (shader_l == "fur" or name_l in {"fur", "skin"}):
+        return True
     return False
 
 

@@ -9,6 +9,8 @@ from __future__ import annotations
 import struct
 import sys
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -509,6 +511,17 @@ def test_synthetic_dds_header_stamps():
         assert blob.endswith(b"CExtCEnd")
         assert struct.unpack_from("<I", blob, 36)[0] == flag
         assert read_info(blob).fourcc == b"DXT1"
+
+
+def test_cycles_bake_target_is_not_the_sampled_image():
+    text = (Path(__file__).resolve().parents[1] / "kitbash" / "atlas_bake.py").read_text(encoding="utf-8")
+    emit = text.split("def _prepare_emit_targets", 1)[1].split("def _prepare_normal_pass", 1)[0]
+    assert "kitbash_bake_target" in emit
+    assert "nodes.active = bake" in emit
+    assert "tex.image = image" not in emit
+    normal = text.split("def _prepare_normal_pass", 1)[1].split("def _set_normal_bake", 1)[0]
+    assert "from_object_buffer" in normal
+    assert "nodes.active = bake" in normal
 
 
 def _chebyshev_gap(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> int:

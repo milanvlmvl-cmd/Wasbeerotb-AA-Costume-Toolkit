@@ -1594,13 +1594,35 @@ def _assign_bake_target(bpy, obj, image) -> None:
     nodes.active = tex
 
 
-def _prepare_emit_targets(bpy, source, image, *, kind: str) -> None:
-    """Point each material's EMIT at the donor image on UV_Source.
+def _donor_image_node(nodes, kind: str):
+    """Image node that already holds a donor texture. Never the bake target."""
 
-    ``kind`` is ``color`` (sRGB diffuse), ``alpha`` (linear alpha → emission),
-    or ``specular``. Existing textures named ``kitbash_df`` / ``kitbash_sp``
-    are reused when the caller already built them; otherwise the active image
-    texture is retargeted at ``image`` for this pass.
+    preferred = {
+        "color": ("kitbash_df", "kitbash_src"),
+        "alpha": ("kitbash_df", "kitbash_src"),
+        "specular": ("kitbash_sp", "kitbash_src"),
+        "normal": ("kitbash_ddn", "kitbash_ddn_src"),
+    }[kind]
+    for name in preferred:
+        node = nodes.get(name)
+        if node is not None and node.bl_idname == "ShaderNodeTexImage" and getattr(node, "image", None) is not None:
+            return node
+    for node in nodes:
+        if (
+            getattr(node, "bl_idname", "") == "ShaderNodeTexImage"
+            and node.name != "kitbash_bake_target"
+            and getattr(node, "image", None) is not None
+        ):
+            return node
+    return None
+
+
+def _prepare_emit_targets(bpy, source, image, *, kind: str) -> None:
+    """EMIT the donor image on UV_Source into a separate, unconnected bake target.
+
+    ``image`` is the empty sheet Cycles writes. It is assigned only to
+    ``kitbash_bake_target``, which is the active node and is not the Emission
+    colour. Sampling that empty sheet is what made the bake blank.
     """
     _active_uv(source, "UV_Source")
     for slot in source.material_slots:
@@ -1613,17 +1635,23 @@ def _prepare_emit_targets(bpy, source, image, *, kind: str) -> None:
         links = tree.links
         out = _ensure_node(nodes, "ShaderNodeOutputMaterial", "kitbash_out")
         emit = _ensure_node(nodes, "ShaderNodeEmission", "kitbash_emit")
-        tex = _ensure_node(nodes, "ShaderNodeTexImage", "kitbash_src")
+        tex = _donor_image_node(nodes, kind)
+        if tex is None or getattr(tex, "image", None) is None:
+            raise AtlasBakeError(
+                f"material {mat.name!r} has no donor image for the {kind} bake; "
+                "refusing to sample the empty bake target"
+            )
         uv = _ensure_node(nodes, "ShaderNodeUVMap", "kitbash_uv_source")
         uv.uv_map = "UV_Source"
-        tex.image = image
         links.new(uv.outputs["UV"], tex.inputs["Vector"])
         if kind == "alpha":
             links.new(tex.outputs["Alpha"], emit.inputs["Color"])
         else:
             links.new(tex.outputs["Color"], emit.inputs["Color"])
         links.new(emit.outputs["Emission"], out.inputs["Surface"])
-        nodes.active = tex
+        bake = _ensure_node(nodes, "ShaderNodeTexImage", "kitbash_bake_target")
+        bake.image = image
+        nodes.active = bake
 
 
 def _prepare_normal_pass(bpy, source, image, *, space: str, donors_by_material, from_object_buffer: bool = False) -> None:
@@ -1642,11 +1670,22 @@ def _prepare_normal_pass(bpy, source, image, *, space: str, donors_by_material, 
         links = mat.node_tree.links
         principled = _ensure_node(nodes, "ShaderNodeBsdfPrincipled", "kitbash_principled")
         out = _ensure_node(nodes, "ShaderNodeOutputMaterial", "kitbash_out")
-        tex = _ensure_node(nodes, "ShaderNodeTexImage", "kitbash_ddn_src")
         nmap = _ensure_node(nodes, "ShaderNodeNormalMap", "kitbash_nmap")
+        if from_object_buffer:
+            tex = _ensure_node(nodes, "ShaderNodeTexImage", "kitbash_ddn_src")
+        else:
+            tex = _donor_image_node(nodes, "normal")
+            if tex is None:
+                tex = _ensure_node(nodes, "ShaderNodeTexImage", "kitbash_ddn_src")
         uv = _ensure_node(nodes, "ShaderNodeUVMap", "kitbash_uv_source")
         uv.uv_map = "UV_Source"
-        tex.image = image
+        if from_object_buffer:
+            tex.image = image
+        elif getattr(tex, "image", None) is None:
+            raise AtlasBakeError(
+                f"material {mat.name!r} has no donor normal image; "
+                "refusing to sample the empty object-space target"
+            )
         try:
             tex.image.colorspace_settings.name = "Non-Color"
         except (TypeError, AttributeError):
@@ -1669,7 +1708,14 @@ def _prepare_normal_pass(bpy, source, image, *, space: str, donors_by_material, 
         links.new(color, nmap.inputs["Color"])
         links.new(nmap.outputs["Normal"], principled.inputs["Normal"])
         links.new(principled.outputs["BSDF"], out.inputs["Surface"])
-        nodes.active = tex
+        if from_object_buffer:
+            # Pass 2 writes onto the active object. Its bake target is assigned
+            # separately; this node must keep sampling the object-space buffer.
+            nodes.active = tex
+        else:
+            bake = _ensure_node(nodes, "ShaderNodeTexImage", "kitbash_bake_target")
+            bake.image = image
+            nodes.active = bake
 
 
 def _set_normal_bake(scene, cfg: Mapping[str, object], *, selected_to_active: bool) -> None:

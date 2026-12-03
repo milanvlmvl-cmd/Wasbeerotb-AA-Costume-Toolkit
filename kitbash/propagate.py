@@ -96,7 +96,8 @@ def mtl_name_for(variant: str, costume_code: str, level: int = 0) -> str:
         raise PropagateError(f"LOD level must be 0, 1, or 2, got {level}")
     if not variant or not costume_code:
         raise PropagateError("variant and costume_code are required to patch MtlName")
-    return f"{variant}_{costume_code}.mtl"
+    # CryEngine appends ".mtl" itself. set_mtl_name stores this string verbatim.
+    return f"{variant}_{costume_code}"
 
 
 def patch_lod_mtl_names(chr_by_level: Mapping[int, object], mtl_name: str) -> dict[int, str]:
@@ -452,25 +453,48 @@ def database_handoff(
 
 
 def icon_rgba_from_diffuse(rgb: np.ndarray) -> np.ndarray:
-    """Box-filter a diffuse bake down to the 48×48 icon the client expects."""
+    """Box-filter a diffuse bake down to the 48×48 icon the client expects.
+
+    Production ``_df`` sheets are 2048×1024. Neither axis is a multiple of 48,
+    so the windows are the integer bins of a linspace, not a fixed block size.
+    """
 
     image = np.asarray(rgb)
     if image.ndim != 3 or image.shape[2] < 3:
         raise PropagateError(f"icon source must be HxWx3 or HxWx4, got {image.shape}")
+    if image.shape[0] < 1 or image.shape[1] < 1:
+        raise PropagateError("icon source is empty")
     if image.dtype != np.uint8:
-        image = np.clip(np.rint(image * 255.0), 0, 255).astype(np.uint8)
-    block_y = image.shape[0] // 48
-    block_x = image.shape[1] // 48
-    if block_y < 1 or block_x < 1 or image.shape[0] % 48 or image.shape[1] % 48:
-        raise PropagateError(
-            f"icon source must be a positive multiple of 48x48, got {image.shape[1]}x{image.shape[0]}"
-        )
-    cropped = image[: 48 * block_y, : 48 * block_x, :3]
-    blocks = cropped.reshape(48, block_y, 48, block_x, 3).mean(axis=(1, 3))
+        image = np.clip(np.rint(np.asarray(image, dtype=np.float64) * 255.0), 0, 255).astype(np.uint8)
+    y_edges = _icon_edges(image.shape[0], 48)
+    x_edges = _icon_edges(image.shape[1], 48)
+    reduced = _box_mean(image[..., :3].astype(np.float64), y_edges, axis=0)
+    reduced = _box_mean(reduced, x_edges, axis=1)
     rgba = np.zeros((48, 48, 4), dtype=np.uint8)
-    rgba[..., :3] = np.rint(blocks).astype(np.uint8)
+    rgba[..., :3] = np.clip(np.rint(reduced), 0, 255).astype(np.uint8)
     rgba[..., 3] = 255
     return rgba
+
+
+def _icon_edges(src: int, dst: int) -> np.ndarray:
+    edges = np.linspace(0, src, dst + 1)
+    edges = np.rint(edges).astype(np.int64)
+    edges[0] = 0
+    edges[-1] = src
+    for index in range(1, len(edges)):
+        if edges[index] <= edges[index - 1]:
+            edges[index] = min(src, edges[index - 1] + 1)
+    if edges[-1] != src:
+        raise PropagateError(f"cannot bin {src} pixels into {dst} icon pixels")
+    return edges
+
+
+def _box_mean(image: np.ndarray, edges: np.ndarray, axis: int) -> np.ndarray:
+    sums = np.add.reduceat(image, edges[:-1], axis=axis)
+    counts = np.diff(edges).astype(np.float64)
+    shape = [1] * image.ndim
+    shape[axis] = counts.shape[0]
+    return sums / counts.reshape(shape)
 
 
 def generate_icon(rgb: np.ndarray) -> bytes:
@@ -521,16 +545,16 @@ def propagate(
         else:
             target_names = list(bones_by_variant.get(variant) or master_parts[0].mesh.bone_names)
             replayed = _refit_parts(master_parts, target_names, variant)
-        sample = replayed[0].mesh
+        welded = weld_parts(replayed)
         lods[variant] = build_lods(
-            sample.positions,
-            sample.faces,
-            sample.loop_uv,
-            sample.face_material,
-            np.zeros(len(sample.positions), dtype=bool),
-            sample.weight_bones,
-            sample.weights,
-            sample.bone_names,
+            welded.positions,
+            welded.faces,
+            welded.loop_uv,
+            welded.face_material,
+            welded.neck_ring,
+            welded.weight_bones,
+            welded.weights,
+            welded.bone_names,
             variant=variant,
             costume_code=spec.costume_code,
         )
@@ -540,7 +564,7 @@ def propagate(
                 target_client=spec.target_client,
                 chr_path="",
                 report=_empty_report(),
-                triangle_count=int(len(sample.faces)),
+                triangle_count=int(len(welded.faces)),
                 strategy=plan.strategy,
             )
         )
@@ -570,6 +594,89 @@ def _empty_report():
     from kitbash.ir import ValidationReport
 
     return ValidationReport()
+
+
+@dataclass
+class WeldedCostume:
+    """Every donor of one variant, welded, with the neck boundary locked when one exists."""
+
+    positions: np.ndarray
+    faces: np.ndarray
+    loop_uv: np.ndarray
+    face_material: np.ndarray
+    neck_ring: np.ndarray
+    weight_bones: np.ndarray
+    weights: np.ndarray
+    bone_names: list[str]
+
+
+def weld_parts(parts: Sequence[IngestedPart]) -> WeldedCostume:
+    """Concatenate every part. LOD must see the whole costume, not the first donor."""
+
+    if not parts:
+        raise PropagateError("cannot weld an empty part list")
+    positions: list[np.ndarray] = []
+    faces: list[np.ndarray] = []
+    uvs: list[np.ndarray] = []
+    materials: list[np.ndarray] = []
+    weight_bones: list[np.ndarray] = []
+    weights: list[np.ndarray] = []
+    bone_names: list[str] = []
+    index: dict[str, int] = {}
+    vertex_base = 0
+    material_base = 0
+    for part in parts:
+        mesh = part.mesh
+        positions.append(mesh.positions)
+        local = np.zeros_like(mesh.weight_bones)
+        for name in mesh.bone_names:
+            if name not in index:
+                index[name] = len(bone_names)
+                bone_names.append(name)
+        for vertex in range(len(mesh.positions)):
+            for slot in range(mesh.weight_bones.shape[1]):
+                if float(mesh.weights[vertex, slot]) <= 0.0:
+                    continue
+                local[vertex, slot] = index[mesh.bone_names[int(mesh.weight_bones[vertex, slot])]]
+        weight_bones.append(local)
+        weights.append(mesh.weights)
+        if len(mesh.faces):
+            faces.append(mesh.faces + vertex_base)
+            uvs.append(mesh.loop_uv)
+            materials.append(mesh.face_material + material_base)
+        slot_count = len(mesh.material_names)
+        if len(mesh.face_material):
+            slot_count = max(slot_count, int(mesh.face_material.max()) + 1)
+        material_base += max(slot_count, 1)
+        vertex_base += len(mesh.positions)
+    pos = np.concatenate(positions, axis=0)
+    face_arr = np.concatenate(faces, axis=0) if faces else np.zeros((0, 3), dtype=np.int64)
+    uv = np.concatenate(uvs, axis=0) if uvs else np.zeros((0, 3, 2), dtype=np.float64)
+    mats = np.concatenate(materials, axis=0) if materials else np.zeros(0, dtype=np.int64)
+    neck = _neck_ring_or_empty(pos, face_arr)
+    return WeldedCostume(
+        positions=pos,
+        faces=face_arr,
+        loop_uv=uv,
+        face_material=mats,
+        neck_ring=neck,
+        weight_bones=np.concatenate(weight_bones, axis=0),
+        weights=np.concatenate(weights, axis=0),
+        bone_names=bone_names,
+    )
+
+
+def _neck_ring_or_empty(positions: np.ndarray, faces: np.ndarray) -> np.ndarray:
+    """Lock the highest open boundary. A closed shell has no ring to protect."""
+
+    from kitbash.assemble import AssembleError, detect_neck_ring
+
+    if len(faces) == 0:
+        return np.zeros(len(positions), dtype=bool)
+    try:
+        return detect_neck_ring(positions, faces)
+    except AssembleError:
+        return np.zeros(len(positions), dtype=bool)
 
 
 def _replay_parts(parts: Sequence[IngestedPart], manifest: AtlasTransformManifest) -> tuple[IngestedPart, ...]:

@@ -908,7 +908,7 @@ def check_a3(ctx: _Ctx) -> None:
         if skin_tris == 0:
             if skin_slots:
                 ctx.err(
-                    "A4",
+                    "A3",
                     f"A3: {variant} has {len(skin_slots)} skin slots but skin_tri_count is 0; omit the skin run",
                     variant,
                 )

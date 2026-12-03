@@ -511,6 +511,17 @@ def test_should_thresholds_warn_without_failing_the_build():
     assert _rules(bright_report, "T10") == []
 
 
+def test_zero_skin_tris_with_a_skin_slot_is_rule_a3():
+    spec = _recipe()
+    report = preflight(
+        spec,
+        meshes={"nu_f": _mesh("nu_f", skin_tri_count=0)},
+        materials={"nu_f": _material("nu_f")},
+    )
+    assert _rules(report, "A3")
+    assert _rules(report, "A4") == []
+
+
 def test_texture_paths_use_nuian_gender_folder():
     assert costume_texture_path("fe_f", "sk_kitbash001", "ddn") == "nuian/female/costume/sk_kitbash001_ddn.dds"
     assert costume_texture_path("m", "sk_kitbash001", "sp") == "nuian/male/costume/sk_kitbash001_sp.dds"

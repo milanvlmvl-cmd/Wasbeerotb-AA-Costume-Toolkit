@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -131,9 +132,9 @@ def _swap_test(spec, catalog: str | None) -> int:
 
 def _root_for(client: str, parsed) -> Path | None:
     if client == "1.2":
-        raw = parsed.root_12
+        raw = parsed.root_12 or os.environ.get("KITBASH_ROOT_12")
     else:
-        raw = parsed.root_aaclassic
+        raw = parsed.root_aaclassic or os.environ.get("KITBASH_ROOT_AAC")
     if not raw:
         return None
     path = Path(raw)
