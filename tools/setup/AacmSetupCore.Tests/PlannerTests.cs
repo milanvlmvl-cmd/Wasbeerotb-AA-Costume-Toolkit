@@ -10,6 +10,13 @@ public class PlannerTests
     private static readonly DateTime Stamp = new(2026, 6, 1, 12, 0, 0, DateTimeKind.Utc);
 
     [Fact]
+    public void Existing_copy_is_not_replaced_by_a_search_suggestion()
+    {
+        Assert.False(PakCopyPlanner.ShouldSuggestSource(workingCopyExists: true));
+        Assert.True(PakCopyPlanner.ShouldSuggestSource(workingCopyExists: false));
+    }
+
+    [Fact]
     public void Blank_source_keeps_an_existing_copy()
     {
         var plan = PakCopyPlanner.Decide(Dest, "  ", true, 5_000_000_000, false, false, null, null, null, null, null);

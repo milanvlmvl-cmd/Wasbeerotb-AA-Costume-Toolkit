@@ -181,7 +181,8 @@ internal sealed class SetupForm : Form
         {
             var installDir = _installDir.Text.Trim();
             var dest = PakCopyPlanner.DestinationFor(installDir);
-            if (File.Exists(dest))
+            var workingCopyExists = File.Exists(dest) && new FileInfo(dest).Length > 0;
+            if (workingCopyExists)
             {
                 var length = new FileInfo(dest).Length;
                 Log($"Working copy already present ({FormatBytes(length)}): {dest}");
@@ -192,12 +193,14 @@ internal sealed class SetupForm : Form
             var found = await Task.Run(() => Discovery.FindGamePaks(scan.Token));
             var ranked = GamePakRanking.Rank(found);
             var suggestion = ranked.FirstOrDefault(path => GamePakRanking.Score(path) >= 50 && !IsWorkingCopy(path, dest));
-            if (!string.IsNullOrEmpty(suggestion) && string.IsNullOrWhiteSpace(_pakSource.Text))
+            if (PakCopyPlanner.ShouldSuggestSource(workingCopyExists)
+                && !string.IsNullOrEmpty(suggestion)
+                && string.IsNullOrWhiteSpace(_pakSource.Text))
             {
                 _pakSource.Text = suggestion;
                 Log($"Found an AAClassic game_pak: {suggestion}");
             }
-            else if (ranked.Count > 0)
+            else if (!workingCopyExists && ranked.Count > 0)
             {
                 Log($"Found {ranked.Count} file(s) named game_pak. Choose the AAClassic one if the field above is empty.");
             }
@@ -217,6 +220,20 @@ internal sealed class SetupForm : Form
 
     private static bool IsWorkingCopy(string path, string destination) =>
         PakCopyPlanner.Normalize(path) == PakCopyPlanner.Normalize(destination);
+
+    private static bool BlenderIsRunning()
+    {
+        var running = System.Diagnostics.Process.GetProcessesByName("blender");
+        try
+        {
+            return running.Length > 0;
+        }
+        finally
+        {
+            foreach (var process in running)
+                process.Dispose();
+        }
+    }
 
     private void SetBlenders(List<(string Exe, string Label)> found)
     {
@@ -262,10 +279,7 @@ internal sealed class SetupForm : Form
             return;
         }
 
-        var running = System.Diagnostics.Process.GetProcessesByName("blender");
-        try
-        {
-        if (running.Length > 0)
+        while (BlenderIsRunning())
         {
             var answer = MessageBox.Show(
                 this,
@@ -275,12 +289,6 @@ internal sealed class SetupForm : Form
                 MessageBoxIcon.Warning);
             if (answer != DialogResult.Retry)
                 return;
-        }
-        }
-        finally
-        {
-            foreach (var process in running)
-                process.Dispose();
         }
 
         _install.Enabled = false;

@@ -22,6 +22,12 @@ public static class PakCopyPlanner
     public static string DestinationFor(string installDir) =>
         Path.Combine(installDir, "paks", "aaclassic", "game_pak");
 
+    /// <summary>
+    /// A discovered game_pak is only filled in when no working copy is installed.
+    /// An existing copy is kept by leaving the source field blank.
+    /// </summary>
+    public static bool ShouldSuggestSource(bool workingCopyExists) => !workingCopyExists;
+
     public static string Normalize(string path) =>
         path.Replace('/', '\\').Trim().TrimEnd('\\').ToLowerInvariant();
 

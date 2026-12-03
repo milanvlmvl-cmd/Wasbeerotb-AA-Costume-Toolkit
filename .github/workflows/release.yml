@@ -106,8 +106,10 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $ver = (Get-Content dist/artifacts/VERSION.txt -Raw).Trim()
-          dotnet publish tools/paktool/paktool.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o dist/paktool
+          dotnet publish tools/paktool/paktool.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:IncludeAllContentForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o dist/paktool
           if (-not (Test-Path dist/paktool/paktool.exe)) { throw "paktool.exe was not built" }
+          $loose = @(Get-ChildItem dist/paktool -File | Where-Object { $_.Extension -eq ".dll" })
+          if ($loose.Count -gt 0) { throw "paktool.exe was published without its native libraries inside the exe: $($loose.Name -join ', ')" }
 
           $stage = "dist/bundle/aacm-$ver-win-x64"
           Copy-Item dist/paktool/paktool.exe "$stage/paktool.exe" -Force
