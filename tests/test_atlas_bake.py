@@ -546,6 +546,17 @@ def test_donor_image_choice_keeps_each_map_and_ignores_bake_outputs():
             (("a", "one_df.dds"), ("b", "two_df.dds")),
             "color",
         )
+    # Blender uniquifies datablocks (kitbash_df.001) and a path-like name still
+    # has to stay a bake output, not a donor that happens to end in _df.
+    with pytest.raises(AtlasBakeError, match="no donor image"):
+        donor_image_choice(
+            (("copy", "kitbash_df.001"), ("path", r"C:\tmp\kitbash_sp.dds")),
+            "color",
+        )
+    assert donor_image_choice(
+        (("copy", "kitbash_df.001"), ("real", "nu_f_sk_coat_df.dds")),
+        "color",
+    ) == "real"
 
 
 def _chebyshev_gap(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> int:

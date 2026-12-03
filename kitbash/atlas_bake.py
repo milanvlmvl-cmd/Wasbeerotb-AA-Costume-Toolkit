@@ -1629,15 +1629,15 @@ def donor_image_choice(nodes: Sequence[tuple[str, str | None]], kind: str) -> st
     preferred = _DONOR_NODE[kind]
     by_name = {name: image for name, image in nodes}
     preferred_image = by_name.get(preferred)
-    if preferred_image and preferred_image not in _BAKE_OUTPUT_IMAGES:
+    if preferred_image and not _is_bake_output_image(preferred_image):
         return preferred
     matches: list[str] = []
     for name, image in nodes:
         if name == preferred or name in ("kitbash_bake_target", "kitbash_object_src"):
             continue
-        if not image or image in _BAKE_OUTPUT_IMAGES:
+        if not image or _is_bake_output_image(image):
             continue
-        stem = image.replace("\\", "/").rsplit("/", 1)[-1].lower().rsplit(".", 1)[0]
+        stem = _image_stem(image)
         if any(stem.endswith(suffix) for suffix in _DONOR_SUFFIX[kind]):
             matches.append(name)
     if len(matches) == 1:
@@ -1651,6 +1651,29 @@ def donor_image_choice(nodes: Sequence[tuple[str, str | None]], kind: str) -> st
         f"no donor image for the {kind} bake; expected node {preferred} "
         f"or an image whose name ends with {_DONOR_SUFFIX[kind]}"
     )
+
+
+def _image_stem(image: str) -> str:
+    """Filename stem with a file extension and Blender's ``.001`` suffix removed."""
+
+    base = image.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    changed = True
+    while changed:
+        changed = False
+        stem, dot, suffix = base.rpartition(".")
+        if dot and (suffix.isdigit() or (suffix.isalpha() and 1 <= len(suffix) <= 4)):
+            base = stem
+            changed = True
+    return base
+
+
+def _is_bake_output_image(image: str) -> bool:
+    """True for our bake datablocks, including ``kitbash_df.001`` and ``kitbash_df.dds``."""
+
+    if image in _BAKE_OUTPUT_IMAGES or image.lower() in _BAKE_OUTPUT_IMAGES:
+        return True
+    stem = _image_stem(image)
+    return stem in _BAKE_OUTPUT_IMAGES or stem.startswith("kitbash_")
 
 
 def _donor_image_node(nodes, kind: str):
