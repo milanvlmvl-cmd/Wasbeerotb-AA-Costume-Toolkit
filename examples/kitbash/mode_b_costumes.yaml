@@ -1,0 +1,40 @@
+costume_code: "sk_sliced_coat"
+name: "Mode B sliced costumes"
+description: "Regions cut from existing sk_* donors and combined into one costume."
+target_client: "aaclassic"
+genders:
+  - "f"
+  - "m"
+mode: "B"
+parts:
+  - id: "sleeves"
+    source_type: "costume"
+    asset: "sk_library001"
+    slot: "ar"
+    selector:
+      kind: "by_bones"
+      bones:
+        - "Bip01 L UpperArm"
+        - "Bip01 R UpperArm"
+  - id: "hem"
+    source_type: "costume"
+    asset: "sk_library002"
+    slot: "pt"
+    selector:
+      kind: "by_plane"
+      plane_anchor_bone: "Bip01 Spine"
+      plane_offset_m: 0.0
+      plane_normal:
+        - 0.0
+        - 0.0
+        - 1.0
+metadata:
+  heel_source: null
+  detail_source: "sleeves"
+  item_id: 9000200
+  armor_asset_id: 9000201
+  icon_id_f: 9000202
+  icon_id_m: 9000203
+  item_asset_id_start: 9000204
+  heel_offset_height: 0.0
+  detail_fallback: 57344
