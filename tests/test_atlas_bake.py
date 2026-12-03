@@ -29,6 +29,7 @@ from kitbash.atlas_bake import (
     destination_tbn,
     dilate_color,
     downsample_normals,
+    donor_image_choice,
     encode_atlas_dds,
     equalize_texel_density,
     finish_normal_map,
@@ -520,8 +521,31 @@ def test_cycles_bake_target_is_not_the_sampled_image():
     assert "nodes.active = bake" in emit
     assert "tex.image = image" not in emit
     normal = text.split("def _prepare_normal_pass", 1)[1].split("def _set_normal_bake", 1)[0]
-    assert "from_object_buffer" in normal
+    assert "kitbash_object_src" in normal
+    assert "kitbash_ddn_src" not in normal
     assert "nodes.active = bake" in normal
+
+
+def test_donor_image_choice_keeps_each_map_and_ignores_bake_outputs():
+    nodes = (
+        ("kitbash_src_df", "nu_f_sk_coat_df.dds"),
+        ("spec_node", "nu_f_sk_coat_sp.dds"),
+        ("normal_node", "nu_f_sk_coat_ddn.dds"),
+        ("kitbash_object_src", "kitbash_ddn_object"),
+        ("kitbash_bake_target", "kitbash_df"),
+        ("leftover", "kitbash_sp"),
+    )
+    assert donor_image_choice(nodes, "color") == "kitbash_src_df"
+    assert donor_image_choice(nodes, "alpha") == "kitbash_src_df"
+    assert donor_image_choice(nodes, "specular") == "spec_node"
+    assert donor_image_choice(nodes, "normal") == "normal_node"
+    with pytest.raises(AtlasBakeError, match="no donor image"):
+        donor_image_choice((("only", "nu_f_sk_coat_df.dds"),), "specular")
+    with pytest.raises(AtlasBakeError, match="more than one"):
+        donor_image_choice(
+            (("a", "one_df.dds"), ("b", "two_df.dds")),
+            "color",
+        )
 
 
 def _chebyshev_gap(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> int:

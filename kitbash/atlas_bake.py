@@ -1594,27 +1594,75 @@ def _assign_bake_target(bpy, obj, image) -> None:
     nodes.active = tex
 
 
-def _donor_image_node(nodes, kind: str):
-    """Image node that already holds a donor texture. Never the bake target."""
+# Image datablocks created by bake_atlas_cycles. They are outputs, never donors.
+_BAKE_OUTPUT_IMAGES = frozenset({
+    "kitbash_df",
+    "kitbash_df_alpha",
+    "kitbash_sp",
+    "kitbash_ddn",
+    "kitbash_ddn_object",
+})
+_DONOR_NODE = {
+    "color": "kitbash_src_df",
+    "alpha": "kitbash_src_df",
+    "specular": "kitbash_src_sp",
+    "normal": "kitbash_src_ddn",
+}
+_DONOR_SUFFIX = {
+    "color": ("_df",),
+    "alpha": ("_df",),
+    "specular": ("_sp",),
+    "normal": ("_ddn",),
+}
 
-    preferred = {
-        "color": ("kitbash_df", "kitbash_src"),
-        "alpha": ("kitbash_df", "kitbash_src"),
-        "specular": ("kitbash_sp", "kitbash_src"),
-        "normal": ("kitbash_ddn", "kitbash_ddn_src"),
-    }[kind]
-    for name in preferred:
-        node = nodes.get(name)
-        if node is not None and node.bl_idname == "ShaderNodeTexImage" and getattr(node, "image", None) is not None:
-            return node
+
+def donor_image_choice(nodes: Sequence[tuple[str, str | None]], kind: str) -> str:
+    """Return the shader-node name that holds the donor map for ``kind``.
+
+    ``nodes`` is ``(node_name, image_name)``. Bake-output images and the
+    object-space buffer are never donors. There is no "first image texture"
+    fallback: a missing or ambiguous map raises :class:`AtlasBakeError`.
+    """
+
+    if kind not in _DONOR_NODE:
+        raise AtlasBakeError(f"unknown donor map kind {kind!r}")
+    preferred = _DONOR_NODE[kind]
+    by_name = {name: image for name, image in nodes}
+    preferred_image = by_name.get(preferred)
+    if preferred_image and preferred_image not in _BAKE_OUTPUT_IMAGES:
+        return preferred
+    matches: list[str] = []
+    for name, image in nodes:
+        if name == preferred or name in ("kitbash_bake_target", "kitbash_object_src"):
+            continue
+        if not image or image in _BAKE_OUTPUT_IMAGES:
+            continue
+        stem = image.replace("\\", "/").rsplit("/", 1)[-1].lower().rsplit(".", 1)[0]
+        if any(stem.endswith(suffix) for suffix in _DONOR_SUFFIX[kind]):
+            matches.append(name)
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise AtlasBakeError(
+            f"{kind} bake matches more than one donor image node: {matches}; "
+            f"name the intended node {preferred}"
+        )
+    raise AtlasBakeError(
+        f"no donor image for the {kind} bake; expected node {preferred} "
+        f"or an image whose name ends with {_DONOR_SUFFIX[kind]}"
+    )
+
+
+def _donor_image_node(nodes, kind: str):
+    """Image node that holds the donor map for ``kind``. Never a bake output."""
+
+    pairs = []
     for node in nodes:
-        if (
-            getattr(node, "bl_idname", "") == "ShaderNodeTexImage"
-            and node.name != "kitbash_bake_target"
-            and getattr(node, "image", None) is not None
-        ):
-            return node
-    return None
+        if getattr(node, "bl_idname", "") != "ShaderNodeTexImage":
+            continue
+        image = getattr(node, "image", None)
+        pairs.append((node.name, None if image is None else getattr(image, "name", None)))
+    return nodes[donor_image_choice(pairs, kind)]
 
 
 def _prepare_emit_targets(bpy, source, image, *, kind: str) -> None:
@@ -1672,11 +1720,10 @@ def _prepare_normal_pass(bpy, source, image, *, space: str, donors_by_material, 
         out = _ensure_node(nodes, "ShaderNodeOutputMaterial", "kitbash_out")
         nmap = _ensure_node(nodes, "ShaderNodeNormalMap", "kitbash_nmap")
         if from_object_buffer:
-            tex = _ensure_node(nodes, "ShaderNodeTexImage", "kitbash_ddn_src")
+            # Separate from kitbash_src_ddn so a later pass 1 still reads the donor.
+            tex = _ensure_node(nodes, "ShaderNodeTexImage", "kitbash_object_src")
         else:
             tex = _donor_image_node(nodes, "normal")
-            if tex is None:
-                tex = _ensure_node(nodes, "ShaderNodeTexImage", "kitbash_ddn_src")
         uv = _ensure_node(nodes, "ShaderNodeUVMap", "kitbash_uv_source")
         uv.uv_map = "UV_Source"
         if from_object_buffer:
