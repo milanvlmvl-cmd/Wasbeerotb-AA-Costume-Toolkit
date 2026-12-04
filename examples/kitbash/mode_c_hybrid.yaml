@@ -1,0 +1,34 @@
+costume_code: "sk_hybrid_coat"
+name: "Mode C hybrid kitbash"
+description: "Armor pieces plus a sliced costume region on one Slot 31 costume."
+target_client: "1.2"
+genders:
+  - "f"
+mode: "C"
+parts:
+  - id: "cuirass"
+    source_type: "armor_part"
+    asset: "parts/ar/metal/cuirass.cdf"
+    slot: "ar"
+    selector: "all"
+    shader_override: "Illum"
+  - id: "skirt"
+    source_type: "costume"
+    asset: "sk_library003"
+    slot: "pt"
+    selector:
+      kind: "by_islands"
+      island_ids:
+        - 0
+        - 2
+    texel_density_scale: 0.8
+metadata:
+  heel_source: null
+  detail_source: null
+  item_id: 9000300
+  armor_asset_id: 9000301
+  icon_id_f: 9000302
+  icon_id_m: 9000303
+  item_asset_id_start: 9000304
+  heel_offset_height: 0.0
+  detail_fallback: 57344
