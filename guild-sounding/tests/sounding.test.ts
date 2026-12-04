@@ -1,0 +1,129 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { SEED_DUMPS } from "../src/data/seed";
+import { parsePlayerDbSql } from "../src/lib/parseSql";
+import { persistentSeries, scoreDumps } from "../src/lib/score";
+
+const FIXTURE = `
+-- PlayerDB export: the members of Sample Guild, 2026-12-04 10:00:00
+INSERT INTO \`players\` (\`id\`, \`name\`, \`guild\`, \`family\`, \`faction\`, \`side\`, \`class\`, \`gear_score\`, \`first_seen\`, \`last_seen\`, \`level\`, \`ancestral_level\`, \`history_count\`, \`land\`) VALUES
+(1, 'Ada', 'Sample Guild', 'Ada''s Family', 'Crescent Throne', 'West', 'Darkrunner', 5000, '2026-10-07 13:10:24', '2026-12-01 00:00:00', 55, 7, 2, 256),
+(2, 'Bea', 'Sample Guild', NULL, 'Crescent Throne', 'West', 'Ranger', 1200, '2026-12-01 00:00:00', '2026-12-01 01:00:00', 1, 0, 0, NULL);
+
+INSERT INTO \`history\` (\`id\`, \`playerid\`, \`changetype\`, \`oldvalue\`, \`newvalue\`, \`changed_at\`) VALUES
+(1, 1, 'gear_score', '6000', '4200', '2026-11-01 00:00:00'),
+(2, 1, 'gear_score', '4200', '6100', '2026-11-02 00:00:00');
+
+INSERT INTO \`player_loginpings\` (\`id\`, \`playerid\`, \`firstseen\`, \`lastseen\`) VALUES
+(1, 1, 1790000000, 1790001000);
+INSERT INTO \`player_loginpings\` (\`id\`, \`playerid\`, \`firstseen\`, \`lastseen\`) VALUES
+(2, 1, 1792000000, 1792001000);
+
+INSERT INTO \`homes\` (\`id\`, \`playerid\`, \`deg_long\`, \`min_long\`, \`sec_long\`, \`longitude\`, \`deg_lat\`, \`min_lat\`, \`sec_lat\`, \`latitude\`, \`lat\`, \`lon\`, \`buildingname\`, \`buildingtype\`, \`buildingsize\`, \`region\`, \`lastupdate\`, \`firstseen\`, \`protecteduntil\`, \`protectedcheckedat\`, \`forsaleprice\`, \`forsaleat\`, \`forsalesince\`, \`newPlayerZone\`, \`imageBlob\`) VALUES
+(9, 1, 1, 2, 3, 'W', 4, 5, 6, 'S', '1.0', '2.0', 'Solar Scarecrow Garden', 1, 256, 'Dewstone Plains', 1790000000, 1790000000, NULL, NULL, NULL, NULL, NULL, 0, NULL);
+`;
+
+describe("parser", () => {
+  it("reads a guild export, including a split ping insert and an escaped family name", () => {
+    const dump = parsePlayerDbSql(FIXTURE, "sample.sql");
+    expect(dump.guild).toBe("Sample Guild");
+    expect(dump.players).toHaveLength(2);
+    expect(dump.players[0].family).toBe("Ada's Family");
+    expect(dump.gear).toHaveLength(2);
+    expect(dump.pings).toHaveLength(2);
+    expect(dump.homes[0].size).toBe(256);
+    expect(dump.homes[0].region).toBe("Dewstone Plains");
+  });
+
+  it("rejects a file that is not a roster export", () => {
+    expect(() => parsePlayerDbSql("SELECT 1;", "nope.sql")).toThrow(/players table/);
+  });
+});
+
+describe("persistent gear", () => {
+  it("ignores a drop that recovers inside two weeks", () => {
+    const t = Date.parse("2026-11-01T00:00:00Z");
+    const result = persistentSeries(
+      [
+        { at: t, from: 6000, to: 4200 },
+        { at: t + 86_400_000, from: 4200, to: 6100 },
+      ],
+      { at: t + 20 * 86_400_000, gs: 5000 },
+    );
+    expect(result.series.at(-1)?.gs).toBe(6100);
+    expect(result.dropsIgnored).toBeGreaterThan(0);
+    expect(result.confirmedLoss).toBe(false);
+  });
+
+  it("keeps a drop the log itself recorded and never recovered", () => {
+    const t = Date.parse("2026-11-01T00:00:00Z");
+    const result = persistentSeries([{ at: t, from: 6000, to: 5100 }], { at: t + 20 * 86_400_000, gs: 5100 });
+    expect(result.series.at(-1)?.gs).toBe(5100);
+    expect(result.confirmedLoss).toBe(true);
+  });
+});
+
+describe("seeded guilds", () => {
+  const bundles = scoreDumps(SEED_DUMPS);
+  const byName = new Map(bundles.map((bundle) => [bundle.current.guild, bundle]));
+
+  it("merges the two Citron Meuh exports into one roster", () => {
+    expect(bundles).toHaveLength(8);
+    const citron = byName.get("Citron Meuh");
+    expect(citron?.current.logCount).toBe(2);
+    expect(citron?.current.roster).toBe(41);
+  });
+
+  it("ranks geared numbers and land above a thin squad", () => {
+    expect(bundles.map((bundle) => bundle.current.guild)).toEqual([
+      "RACISM FAN CLUB",
+      "Fallen Heroes",
+      "Citron Meuh",
+      "Tell No Tales",
+      "OnIyHands",
+      "REIGN",
+      "RopePlay",
+      "AFK on Radar",
+    ]);
+  });
+
+  it("does not score loyalty from raw sighting totals", () => {
+    const fallen = byName.get("Fallen Heroes")!.current;
+    const reign = byName.get("REIGN")!.current;
+    const loyalty = (name: string) => byName.get(name)!.current.components.find((part) => part.key === "loyalty")!;
+    expect(loyalty("Fallen Heroes").detail).not.toMatch(/ping/i);
+    expect(loyalty("REIGN").detail).not.toMatch(/ping/i);
+    expect(fallen.roster).toBeGreaterThan(reign.roster);
+  });
+
+  it("treats a family seen in two guilds as split", () => {
+    const hands = byName.get("OnIyHands")!.current.families.find((family) => family.name === "Emioxys Family");
+    expect(hands?.elsewhere.some((other) => other.guild === "Tell No Tales")).toBe(true);
+  });
+
+  it("moves every guild under the three projections without inventing a roster", () => {
+    for (const bundle of bundles) {
+      expect(bundle.dire.power).toBeLessThan(bundle.current.power);
+      expect(bundle.prosperity.power).toBeGreaterThanOrEqual(bundle.current.power - 0.2);
+      expect(bundle.stable.roster).toBe(bundle.current.roster);
+      expect(bundle.prosperity.roster).toBe(bundle.current.roster);
+      expect(bundle.dire.roster).toBeLessThanOrEqual(bundle.current.roster);
+    }
+  });
+});
+
+describe("uploaded sql matches the seed shape", () => {
+  it("parses the Tell No Tales export the seed was built from", () => {
+    const path = "/home/ubuntu/.cursor/projects/agent-repos-Wasbeerotb-AA-Costume-Toolkit/uploads/guild-tell-no-tales-2026-12-04_aaca.sql";
+    const text = readFileSync(path, "utf8");
+    const dump = parsePlayerDbSql(text, "guild-tell-no-tales.sql");
+    const seed = SEED_DUMPS.find((item) => item.filename.startsWith("guild-tell-no-tales"));
+    expect(seed).toBeTruthy();
+    if (!seed) return;
+    expect(dump.players).toHaveLength(seed.players.length);
+    expect(dump.gear).toHaveLength(seed.gear.length);
+    expect(dump.pings).toHaveLength(seed.pings.length);
+    expect(dump.homes).toHaveLength(seed.homes.length);
+    expect(dump.players.find((player) => player.name === "Wasbeerotb")?.gearScore).toBe(6663);
+  });
+});
