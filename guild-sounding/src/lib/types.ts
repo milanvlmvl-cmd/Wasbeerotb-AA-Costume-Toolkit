@@ -85,6 +85,7 @@ export type MemberView = {
   combatant: boolean;
   gearedThenLeft: boolean;
   hopper: boolean;
+  mentor: boolean;
   activeDays: number;
   weeklyRate: number | null;
   dropsIgnored: number;

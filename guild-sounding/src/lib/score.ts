@@ -16,7 +16,7 @@ import type {
   Weights,
 } from "./types";
 
-export const FORMULA_VERSION = 2;
+export const FORMULA_VERSION = 3;
 
 const RECENT_DAYS = 21;
 const GEAR_UP_GAIN = 200;
@@ -37,12 +37,12 @@ export const WEIGHT_COPY: Record<ComponentKey, { title: string; formula: string 
   gear: {
     title: "Gear baseline",
     formula:
-      "Every member seen in the 21 days before the export is included, low gearscore and high. Known leavers are not. Baseline strength = 65% of the curve at the 25th percentile and 35% at the median. Curve, fixed for every guild: 0 → 0, 1,500 → 8, 2,500 → 16, 3,500 → 30, 4,500 → 44, 5,500 → 58, 6,500 → 73, 7,500 → 86, 8,500 → 100. A few very high scores do not lift this. A higher floor does.",
+      "Each member's weight fades toward zero as they approach 21 days unseen, and fades faster when they are less active than the rest of their own guild. Consistent members carry the score. Baseline strength is 60% of the curve at the weighted 25th percentile and 25% at the weighted median. The last 15% is the gear of loyal high-gear members who still show up, the mentor core. Curve: 0 → 0, 2,500 → 4, 3,500 → 10, 4,500 → 28, 5,500 → 52, 6,500 → 72, 7,500 → 88, 8,500 → 100. A roll whose floor sits around 3,500 barely registers.",
   },
   numbers: {
     title: "Numbers",
     formula:
-      "Headcount is everyone still on the roll, whatever their gearscore. A smaller depth term counts members at 5,000+. Score = 100 × (0.72 × (1 − e^(−roll/40)) + 0.28 × (1 − e^(−depth/22))). Low-geared members add bodies. They do not pretend to be a geared core.",
+      "Headcount is the sum of those same weights, not a raw name count. Depth is the weighted count at 5,500 gearscore or more. Score = 100 × (0.40 × (1 − e^(−weight/40)) + 0.60 × (1 − e^(−depth/22))). A crowd of 3,500 gearscore adds little, because they are not a core that can fight.",
   },
   spread: {
     title: "Gear stability",
@@ -52,17 +52,17 @@ export const WEIGHT_COPY: Record<ComponentKey, { title: string; formula: string 
   progression: {
     title: "Gear progression",
     formula:
-      "Persistent series per member: the first recorded value, each later reading, then the live gearscore if it differs. A drop is thrown out when a reading within 14 days climbs back to within 150 gearscore or 97% of the pre-drop value. A final cliff steeper than 15% is also thrown out when it exists only as the live snapshot and was never written as its own gear change. Weekly rate = net persistent gain ÷ days × 7. A series shorter than 3 days is spread over 7 days so one equip session is not a habit. The guild rate is the median. Curve: −10/week → 18, flat → 42, +40 → 64, +90 → 80, +150 → 92, +240 → 100. Under 8 measured members the score is pulled toward 50, so a rarely logged guild is not a boom and not a bust.",
+      "Persistent series per member: the first recorded value, each later reading, then the live gearscore if it differs. A drop is thrown out when a reading within 14 days climbs back to within 150 gearscore or 97% of the pre-drop value. A final cliff steeper than 15% is also thrown out when it exists only as the live snapshot and was never written as its own gear change. Weekly rate = net persistent gain ÷ days × 7. A series shorter than 3 days is spread over 7 days so one equip session is not a habit. The guild rate is the weight-adjusted median of members who still count. Curve: −10/week → 18, flat → 42, +40 → 64, +90 → 80, +150 → 92, +240 → 100. Under 8 measured members the score is pulled toward 50. A baseline under 4,200 pulls growth down: a mass stuck near 3,500 is not going anywhere. Active loyal members at 6,000 or more are mentors, and their own rate is mixed in at 35%.",
   },
   loyalty: {
     title: "Loyalty and activity shape",
     formula:
-      "Activity shape is still internal, and only among people still on the roll: 1 minus the Gini of their active-day counts, averaged with the share at or above half the roll's own median. It is 40% of loyalty. The other 60% is gear-and-leave. A member geared up when their persistent gain is at least 200. That counts against the guild when they are missing from a later export of the same guild, show up later in another loaded guild, are listed under a different guild, or were last seen 21 days or more before the export. Retention is the share of those gear-ups who are still on the roll. Fewer than 4 gear-ups is blended toward 72. Known guild hoppers, names that also appear in another loaded guild, then cut the result by up to 32 points as their share of the logged roster rises.",
+      "Activity shape stays internal, on members who still carry weight: 1 minus the Gini of their active-day counts, averaged with the share at or above half their own median. Going unseen is not leaving. Leaving is a hopper who gained at least 200 gearscore and whose later sighting is in another loaded guild that is stronger (higher gear floor or median) or more organized (tighter gear cohesion). That poach rate is 45% of loyalty. The other 55% is the activity shape. Hoppers of any kind still trim the result, up to 32 points as their share of the log grows. A mentor core adds up to 10 points back.",
   },
   stability: {
     title: "Stability",
     formula:
-      "The line follows members already known in the first 45% of the guild's own timeline, so a late first sighting does not walk into the median and look like a spike. Once known, a quiet week keeps their last persistent gearscore. A week is used when at least half that cohort is known. A straight line is fitted through those weekly medians. Smoothness falls as the residual wobble grows (250 gearscore of residual wipes it). Pace scores the slope: a steady climb around 30–80 gearscore a week is the high band, a falling median is weak, and a single week that holds more than 55% of the net rise cuts the pace by a quarter. Stability is 55% smoothness and 45% pace. Fewer than 3 usable weeks sits at 58. Known guild hoppers then cut that result by up to 32 points, in proportion to how much of the logged roster they are.",
+      "The line follows members already known in the first 45% of the guild's own timeline who still carry weight, so a late first sighting does not walk into the median and look like a spike. Once known, a quiet week keeps their last persistent gearscore. A week is used when at least half that cohort is known. A straight line is fitted through those weekly medians. Smoothness falls as the residual wobble grows (250 gearscore of residual wipes it). Pace scores the slope: a steady climb around 30–80 gearscore a week is the high band, a falling median is weak, and a single week that holds more than 55% of the net rise cuts the pace by a quarter. Stability is 55% smoothness and 45% pace. Fewer than 3 usable weeks sits at 58. Hoppers then cut up to 32 points by their share of the log. Loyal active members at 6,000 gearscore or more add up to 18 points back: they are the part of the roster that holds.",
   },
   land: {
     title: "Land",
@@ -116,6 +116,9 @@ type WorkingMember = {
   leftNote: string | null;
   gearedUp: boolean;
   hopper: boolean;
+  weight: number;
+  mentor: boolean;
+  poached: boolean;
 };
 
 type WorkingGuild = {
@@ -131,6 +134,7 @@ type WorkingGuild = {
   /** Share of logged members whose name also appears in another loaded guild. */
   hopperShare: number;
   hoppers: number;
+  poaches: number;
 };
 
 function clamp(n: number, lo: number, hi: number): number {
@@ -181,13 +185,12 @@ function piecewise(x: number, pts: [number, number][]): number {
 function gearCurve(gs: number): number {
   return piecewise(gs, [
     [0, 0],
-    [1500, 8],
-    [2500, 16],
-    [3500, 30],
-    [4500, 44],
-    [5500, 58],
-    [6500, 73],
-    [7500, 86],
+    [2500, 4],
+    [3500, 10],
+    [4500, 28],
+    [5500, 52],
+    [6500, 72],
+    [7500, 88],
     [8500, 100],
   ]);
 }
@@ -346,6 +349,9 @@ function buildMember(row: PlayerRow, gear: GearEvent[], pings: Ping[], homes: Ho
     leftNote: null,
     gearedUp: false,
     hopper: false,
+    weight: 0,
+    mentor: false,
+    poached: false,
   };
 }
 
@@ -404,6 +410,7 @@ function mergeDumps(dumps: GuildDump[]): WorkingGuild[] {
       gearDepartures: 0,
       hopperShare: 0,
       hoppers: 0,
+      poaches: 0,
     });
   }
   return guilds;
@@ -455,6 +462,24 @@ function memberLastActivity(member: WorkingMember): number | null {
   return times.length ? Math.max(...times) : null;
 }
 
+type GuildShape = { p25: number; median: number; cohesion: number };
+
+function stillListed(member: WorkingMember, guildName: string, newestExport: number): boolean {
+  if (member.listedGuild && member.listedGuild.trim() !== guildName) return false;
+  if (newestExport > 0 && member.latestExportSeen > 0 && member.latestExportSeen < newestExport) return false;
+  return true;
+}
+
+function memberWeight(member: WorkingMember, exportedAt: number, medianDays: number): number {
+  const last = memberLastActivity(member);
+  if (last == null) return 0;
+  const unseenDays = (exportedAt - last) / DAY_MS;
+  if (unseenDays >= RECENT_DAYS) return 0;
+  const recency = 1 - unseenDays / RECENT_DAYS;
+  const activity = medianDays > 0 ? clamp(member.activeDays / medianDays, 0, 1) : 1;
+  return recency * (0.35 + 0.65 * activity);
+}
+
 function annotateRoster(guilds: WorkingGuild[]) {
   const best = new Map<string, { guild: string; last: number }>();
   const seenIn = new Map<string, Set<string>>();
@@ -469,34 +494,84 @@ function annotateRoster(guilds: WorkingGuild[]) {
       seenIn.set(key, guildsForName);
     }
   }
+  const shapes = new Map<string, GuildShape>();
   for (const guild of guilds) {
-    let ups = 0;
-    let departures = 0;
+    const newest = Math.max(0, ...guild.members.map((member) => member.latestExportSeen));
+    const activeDays = guild.members
+      .filter((member) => stillListed(member, guild.guild, newest) && member.activeDays > 0)
+      .map((member) => member.activeDays);
+    const medianDays = activeDays.length ? median(activeDays) : 0;
     let hoppers = 0;
+    let ups = 0;
     for (const member of guild.members) {
-      const last = memberLastActivity(member);
       const key = member.name.toLowerCase();
       const net = member.series.length >= 2 ? member.series[member.series.length - 1].gs - member.series[0].gs : 0;
       member.gearedUp = net >= GEAR_UP_GAIN;
+      if (member.gearedUp) ups += 1;
       member.hopper = (seenIn.get(key)?.size ?? 0) > 1;
       if (member.hopper) hoppers += 1;
-      const moved = best.get(key);
-      if (moved && moved.guild !== guild.guild && moved.last > (last ?? 0)) {
-        member.leftGuild = true;
-        member.leftNote = `later seen in ${moved.guild}`;
-      }
-      const fresh = last != null && guild.exportedAt - last < RECENT_DAYS * DAY_MS;
-      member.onRoll = !member.leftGuild && fresh;
-      if (member.gearedUp) {
-        ups += 1;
-        if (!member.onRoll) departures += 1;
-      }
+      const listed = stillListed(member, guild.guild, newest);
+      member.weight = listed ? memberWeight(member, guild.exportedAt, medianDays) : 0;
+      member.onRoll = member.weight > 0;
+      const home = best.get(key);
+      const stillHere = !home || home.guild === guild.guild || home.last <= (memberLastActivity(member) ?? 0);
+      member.mentor =
+        member.weight >= 0.55 &&
+        member.persistentGear >= 6000 &&
+        (medianDays === 0 || member.activeDays >= medianDays * 0.85) &&
+        stillHere;
     }
+    shapes.set(guild.guild, guildShape(guild.members));
     guild.gearUps = ups;
-    guild.gearDepartures = departures;
     guild.hoppers = hoppers;
     guild.hopperShare = membersShare(hoppers, guild.members.length);
   }
+  for (const guild of guilds) {
+    const origin = shapes.get(guild.guild) ?? { p25: 0, median: 0, cohesion: 0 };
+    let poaches = 0;
+    for (const member of guild.members) {
+      member.poached = false;
+      if (!member.hopper || !member.gearedUp) continue;
+      const home = best.get(member.name.toLowerCase());
+      const last = memberLastActivity(member) ?? 0;
+      if (!home || home.guild === guild.guild || home.last <= last) continue;
+      const destination = shapes.get(home.guild) ?? { p25: 0, median: 0, cohesion: 0 };
+      const stronger = destination.p25 >= origin.p25 + 150 || destination.median >= origin.median + 200;
+      const organized = destination.cohesion >= origin.cohesion + 0.06 && destination.median >= origin.median - 300;
+      if (stronger || organized) {
+        member.poached = true;
+        member.leftGuild = true;
+        member.leftNote = `geared up and moved to ${home.guild}`;
+        poaches += 1;
+      }
+    }
+    guild.poaches = poaches;
+    guild.gearDepartures = poaches;
+  }
+}
+
+function guildShape(members: WorkingMember[]): GuildShape {
+  const weighted = members.filter((member) => member.weight > 0).map((member) => ({ v: member.persistentGear, w: member.weight }));
+  const p25 = weightedPercentile(weighted, 0.25);
+  const mid = weightedPercentile(weighted, 0.5);
+  const p10 = weightedPercentile(weighted, 0.1);
+  const p90 = weightedPercentile(weighted, 0.9);
+  const span = mid > 0 ? (p90 - p10) / mid : 1;
+  const cohesion = weighted.length ? 0.6 * clamp(mid > 0 ? p25 / mid : 0, 0, 1) + 0.4 * clamp(1 - span, 0, 1) : 0;
+  return { p25, median: mid, cohesion };
+}
+
+function weightedPercentile(rows: { v: number; w: number }[], q: number): number {
+  const ordered = rows.filter((row) => row.w > 0).sort((a, b) => a.v - b.v);
+  const total = ordered.reduce((sum, row) => sum + row.w, 0);
+  if (!total || !ordered.length) return 0;
+  let covered = 0;
+  const target = q * total;
+  for (const row of ordered) {
+    covered += row.w;
+    if (covered >= target) return row.v;
+  }
+  return ordered[ordered.length - 1].v;
 }
 
 function membersShare(count: number, roster: number): number {
@@ -511,7 +586,7 @@ function familyIndex(guilds: WorkingGuild[]): Map<string, Map<string, number>> {
   const index = new Map<string, Map<string, number>>();
   for (const g of guilds) {
     for (const m of g.members) {
-      if (!m.onRoll || !m.family) continue;
+      if (m.weight <= 0 || !m.family) continue;
       const row = index.get(m.family) ?? new Map<string, number>();
       row.set(g.guild, (row.get(g.guild) ?? 0) + 1);
       index.set(m.family, row);
@@ -627,29 +702,40 @@ function scoreGuild(
   notes: string[],
 ): GuildScore {
   const members = guild.members;
-  const pool = members.filter((m) => m.onRoll);
-  const gears = pool.map((m) => m.persistentGear);
-  const meanGear = gears.reduce((a, b) => a + b, 0) / (gears.length || 1);
-  const p10 = percentile(gears, 0.1);
-  const p25 = percentile(gears, 0.25);
-  const p50 = percentile(gears, 0.5);
-  const p90 = percentile(gears, 0.9);
-  const gearValue = pool.length ? 0.65 * gearCurve(p25) + 0.35 * gearCurve(p50) : 0;
+  const pool = members.filter((m) => m.weight > 0);
+  const weighted = pool.map((m) => ({ v: m.persistentGear, w: m.weight }));
+  const presence = weighted.reduce((sum, row) => sum + row.w, 0);
+  const meanGear = presence ? weighted.reduce((sum, row) => sum + row.v * row.w, 0) / presence : 0;
+  const p10 = weightedPercentile(weighted, 0.1);
+  const p25 = weightedPercentile(weighted, 0.25);
+  const p50 = weightedPercentile(weighted, 0.5);
+  const p90 = weightedPercentile(weighted, 0.9);
+  const mentors = pool.filter((m) => m.mentor);
+  const mentorGear = mentors.length ? mentors.reduce((sum, m) => sum + m.persistentGear, 0) / mentors.length : p50;
+  const gearValue = pool.length ? 0.6 * gearCurve(p25) + 0.25 * gearCurve(p50) + 0.15 * gearCurve(mentorGear) : 0;
 
-  const fighters = pool.length;
-  const depth = pool.filter((m) => m.persistentGear >= 5000).length;
-  const numbersValue =
-    100 * (0.72 * (1 - Math.exp(-fighters / 40)) + 0.28 * (1 - Math.exp(-depth / 22)));
+  const fighters = presence;
+  const depth = pool.filter((m) => m.persistentGear >= 5500).reduce((sum, m) => sum + m.weight, 0);
+  const numbersValue = 100 * (0.4 * (1 - Math.exp(-fighters / 40)) + 0.6 * (1 - Math.exp(-depth / 22)));
 
   const span = p50 > 0 ? (p90 - p10) / p50 : 1;
   const cohesion = pool.length ? 0.6 * clamp(p50 > 0 ? p25 / p50 : 0, 0, 1) + 0.4 * clamp(1 - span, 0, 1) : 0;
   const spreadValue = 100 * clamp(cohesion, 0, 1);
 
-  const rates = pool.map((m) => m.weeklyRate).filter((r): r is number => r != null);
-  const medianRate = rates.length ? median(rates) : 0;
+  const rated = pool.filter((m) => m.weeklyRate != null && m.weight >= 0.35);
+  const rates = rated.map((m) => m.weeklyRate as number);
+  const medianRate = rated.length ? weightedPercentile(rated.map((m) => ({ v: m.weeklyRate as number, w: m.weight })), 0.5) : 0;
   const progRaw = rates.length ? progressionCurve(medianRate) : 50;
   const progConf = rates.length >= 8 ? 1 : rates.length >= 4 ? 0.7 : rates.length > 0 ? 0.35 : 0;
-  const progressionValue = blendThin(progRaw, progConf, 50);
+  let progressionValue = blendThin(progRaw, progConf, 50);
+  if (p25 > 0 && p25 < 4200) {
+    const stall = clamp((4200 - p25) / 1200, 0, 1);
+    progressionValue *= 1 - 0.6 * stall;
+  }
+  const mentorRates = mentors.map((m) => m.weeklyRate).filter((rate): rate is number => rate != null);
+  if (mentorRates.length) {
+    progressionValue = 0.65 * progressionValue + 0.35 * progressionCurve(median(mentorRates));
+  }
   const dropsIgnored = pool.reduce((s, m) => s + m.dropsIgnored, 0);
 
   const dayCounts = pool.map((m) => m.activeDays);
@@ -663,13 +749,11 @@ function scoreGuild(
   const loyaltyRaw = 100 * (0.5 * (1 - gi) + 0.5 * bench);
   const activityValue = pool.length ? blendThin(loyaltyRaw, loyConf, 58) : 58;
   const ups = guild.gearUps;
-  const gearLeft = guild.gearDepartures;
-  let retainValue = 72;
-  if (ups > 0) {
-    retainValue = 100 * (1 - gearLeft / ups);
-    if (ups < 4) retainValue = blendThin(retainValue, ups / 4, 72);
-  }
-  const loyaltyValue = Math.max(0, 0.4 * activityValue + 0.6 * retainValue - hopperCut(guild.hopperShare));
+  const poachRate = ups > 0 ? guild.poaches / ups : 0;
+  const poachScore = ups > 0 ? 100 * (1 - poachRate) : 72;
+  const retained = ups >= 4 ? poachScore : blendThin(poachScore, ups / 4, 72);
+  const mentorMass = presence ? mentors.reduce((sum, m) => sum + m.weight, 0) / presence : 0;
+  const loyaltyValue = clamp(0.55 * activityValue + 0.45 * retained - hopperCut(guild.hopperShare) + 10 * mentorMass, 0, 100);
 
   const { weeks, medians } = weeklySeries(pool);
   let stabilityValue = 58;
@@ -692,7 +776,7 @@ function scoreGuild(
     }
     stabilityValue = 100 * (0.55 * smooth + 0.45 * (pace / 100));
   }
-  stabilityValue = Math.max(0, stabilityValue - hopperCut(guild.hopperShare));
+  stabilityValue = clamp(stabilityValue - hopperCut(guild.hopperShare) + 18 * mentorMass, 0, 100);
 
   let usable = 0;
   const owners = new Set<string>();
@@ -757,12 +841,12 @@ function scoreGuild(
   const raw: Record<ComponentKey, { value: number; detail: string; thin: boolean }> = {
     gear: {
       value: gearValue,
-      detail: `Baseline ${Math.round(p25).toLocaleString("en-GB")} · median ${Math.round(p50).toLocaleString("en-GB")} · mean ${Math.round(meanGear).toLocaleString("en-GB")}`,
+      detail: `Baseline ${Math.round(p25).toLocaleString("en-GB")} · median ${Math.round(p50).toLocaleString("en-GB")} · ${mentors.length} loyal mentors at ${Math.round(mentorGear).toLocaleString("en-GB")}`,
       thin: pool.length < 5,
     },
     numbers: {
       value: numbersValue,
-      detail: `${fighters} on the roll · ${depth} at 5,000+`,
+      detail: `${fighters.toFixed(1)} weighted members · ${depth.toFixed(1)} weighted at 5,500+`,
       thin: false,
     },
     spread: {
@@ -779,7 +863,7 @@ function scoreGuild(
     },
     loyalty: {
       value: loyaltyValue,
-      detail: `${guild.gearDepartures} of ${guild.gearUps} who gained ${GEAR_UP_GAIN}+ GS then left or went unseen for ${RECENT_DAYS} days · ${guild.hoppers} guild hoppers · Gini ${gi.toFixed(2)} on the current roll`,
+      detail: `${guild.poaches} of ${guild.gearUps} geared players hopped to a stronger or tighter guild · ${guild.hoppers} hoppers · ${mentors.length} mentors · Gini ${gi.toFixed(2)}`,
       thin: loyConf < 0.85,
     },
     stability: {
@@ -819,7 +903,7 @@ function scoreGuild(
 
   const bins: { label: string; count: number }[] = [];
   for (let edge = 0; edge < 9000; edge += 1000) {
-    const count = gears.filter((g) => g >= edge && g < edge + 500).length;
+    const count = pool.filter((m) => m.persistentGear >= edge && m.persistentGear < edge + 1000).length;
     bins.push({ label: `${(edge / 1000).toFixed(1)}k`, count });
   }
 
@@ -834,8 +918,9 @@ function scoreGuild(
       liveGear: m.liveGear,
       persistentGear: Math.round(m.persistentGear),
       combatant: m.onRoll,
-      gearedThenLeft: m.gearedUp && !m.onRoll,
+      gearedThenLeft: m.poached,
       hopper: m.hopper,
+      mentor: m.mentor,
       activeDays: m.activeDays,
       weeklyRate: m.weeklyRate == null ? null : Math.round(m.weeklyRate),
       dropsIgnored: m.dropsIgnored,

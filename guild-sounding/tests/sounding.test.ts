@@ -108,9 +108,9 @@ describe("seeded guilds", () => {
       "RACISM FAN CLUB",
       "Fallen Heroes",
       "Tell No Tales",
+      "Citron Meuh",
       "OnIyHands",
       "REIGN",
-      "Citron Meuh",
       "RopePlay",
       "AFK on Radar",
     ]);
@@ -213,6 +213,52 @@ describe("land rules", () => {
     expect(loyalty(home)).toBeLessThan(loyalty(alone));
     expect(stability(home)).toBeLessThan(stability(alone));
     expect(home.current.members.filter((member) => member.hopper)).toHaveLength(2);
+  });
+
+  it("treats a geared hop into a stronger guild as leaving, and a quiet stretch as a fade", () => {
+    const origin = guildOf("Home", ["Ada", "Bea"]);
+    origin.players[0].gearScore = 6400;
+    origin.gear = [{ name: "Ada", at: "2026-11-15T00:00:00Z", from: 4800, to: 6400 }];
+    origin.players[0].lastSeen = "2026-11-20T00:00:00Z";
+    const stronger = guildOf("Summit", ["Ada", "Nyx"]);
+    stronger.players.forEach((player) => {
+      player.gearScore = 7600;
+      player.lastSeen = "2026-12-03T00:00:00Z";
+    });
+    const weaker = guildOf("Camp", ["Ada", "Nyx"]);
+    weaker.players.forEach((player) => {
+      player.gearScore = 3000;
+      player.lastSeen = "2026-12-03T00:00:00Z";
+    });
+    const up = scoreDumps([origin, stronger]).find((bundle) => bundle.current.guild === "Home")!;
+    const down = scoreDumps([origin, weaker]).find((bundle) => bundle.current.guild === "Home")!;
+    const loyalty = (bundle: typeof up) => bundle.current.components.find((part) => part.key === "loyalty")!.value;
+    expect(up.current.members.find((member) => member.name === "Ada")?.gearedThenLeft).toBe(true);
+    expect(down.current.members.find((member) => member.name === "Ada")?.gearedThenLeft).toBe(false);
+    expect(loyalty(up)).toBeLessThan(loyalty(down));
+
+    const faded = guildOf("Quiet", ["Steady", "Ghost"]);
+    faded.players[0].gearScore = 8000;
+    faded.players[1].gearScore = 2000;
+    faded.players[1].lastSeen = "2026-11-16T00:00:00Z";
+    faded.pings = [{ name: "Steady", start: 1795000000, end: 1796200000 }];
+    const floor = scoreDumps([faded])[0].current.floorGear;
+    expect(floor).toBeGreaterThan(5000);
+  });
+
+  it("scores a 3,500 floor as a weak baseline", () => {
+    const paper = guildOf("Paper", ["A", "B", "C", "D"]);
+    paper.players.forEach((player) => {
+      player.gearScore = 3500;
+    });
+    const geared = guildOf("Geared", ["A", "B", "C", "D"]);
+    geared.players.forEach((player) => {
+      player.gearScore = 6500;
+    });
+    const paperGear = scoreDumps([paper])[0].current.components.find((part) => part.key === "gear")!.value;
+    const gearedGear = scoreDumps([geared])[0].current.components.find((part) => part.key === "gear")!.value;
+    expect(paperGear).toBeLessThan(20);
+    expect(gearedGear).toBeGreaterThan(paperGear + 40);
   });
 
   it("does not count a plot holder who was unseen for 21 days", () => {
