@@ -16,7 +16,10 @@ import type {
   Weights,
 } from "./types";
 
-export const FORMULA_VERSION = 1;
+export const FORMULA_VERSION = 2;
+
+const RECENT_DAYS = 21;
+const GEAR_UP_GAIN = 200;
 
 export const DEFAULT_WEIGHTS: Weights = {
   gear: 22,
@@ -32,19 +35,19 @@ export const DEFAULT_WEIGHTS: Weights = {
 
 export const WEIGHT_COPY: Record<ComponentKey, { title: string; formula: string }> = {
   gear: {
-    title: "Gear level",
+    title: "Gear baseline",
     formula:
-      "Mean persistent gearscore of combatants, with the 75th percentile mixed in at 30%. Mapped on a fixed curve: 3,000 → 8, 4,500 → 30, 5,500 → 50, 6,500 → 72, 7,200 → 85, 8,000 → 96, 8,800 → 100. Not rescaled against the other guilds in the room.",
+      "Every member seen in the 21 days before the export is included, low gearscore and high. Known leavers are not. Baseline strength = 65% of the curve at the 25th percentile and 35% at the median. Curve, fixed for every guild: 0 → 0, 1,500 → 8, 2,500 → 16, 3,500 → 30, 4,500 → 44, 5,500 → 58, 6,500 → 73, 7,500 → 86, 8,500 → 100. A few very high scores do not lift this. A higher floor does.",
   },
   numbers: {
-    title: "Fighters",
+    title: "Numbers",
     formula:
-      "Effective strength is combatants at 4,000+ gearscore. Depth is combatants at 5,500+. Score = 100 × (0.72 × (1 − e^(−fighters/35)) + 0.28 × (1 − e^(−depth/18))). A second full raid still matters; the hundredth alt does not double the first.",
+      "Headcount is everyone still on the roll, whatever their gearscore. A smaller depth term counts members at 5,000+. Score = 100 × (0.72 × (1 − e^(−roll/40)) + 0.28 × (1 − e^(−depth/22))). Low-geared members add bodies. They do not pretend to be a geared core.",
   },
   spread: {
-    title: "Gear spread",
+    title: "Gear stability",
     formula:
-      "Among combatants, floor = 25th percentile and middle = median. Spread score = 100 × (0.65 × floor/middle + 0.35 × how tight the 10th-to-90th span is around the middle). A roster of equals scores high. One whale over a paper line scores low. Absolute height lives in Gear level.",
+      "Stability of the same full roll. Floor ratio is the 25th percentile divided by the median. Span is how far the 10th-to-90th range stretches around that median. Score = 100 × (0.60 × floor ratio + 0.40 × tightness of that span). A roster that sits together scores high. Heavy hitters over a low baseline score low, even when the top end is excellent.",
   },
   progression: {
     title: "Gear progression",
@@ -54,17 +57,17 @@ export const WEIGHT_COPY: Record<ComponentKey, { title: string; formula: string 
   loyalty: {
     title: "Loyalty and activity shape",
     formula:
-      "Each member's activity is the count of distinct Amsterdam calendar days with a login ping. That count is never compared with another guild's total. Equality is 1 minus the Gini of those day-counts, ghosts included. The bench is the share of the roster at or above half the median days of members who were seen at least once. The component is the average of those two, as a percentage. If the busiest member has fewer than 8 distinct days, the result is blended toward 58: the log is too thin to call the shape.",
+      "Activity shape is still internal, and only among people still on the roll: 1 minus the Gini of their active-day counts, averaged with the share at or above half the roll's own median. It is 40% of loyalty. The other 60% is gear-and-leave. A member geared up when their persistent gain is at least 200. That counts against the guild when they are missing from a later export of the same guild, show up later in another loaded guild, are listed under a different guild, or were last seen 21 days or more before the export. Retention is the share of those gear-ups who are still on the roll. Fewer than 4 gear-ups is blended toward 72. Known guild hoppers, names that also appear in another loaded guild, then cut the result by up to 32 points as their share of the logged roster rises.",
   },
   stability: {
     title: "Stability",
     formula:
-      "The line follows members already known in the first 45% of the guild's own timeline, so a late first sighting does not walk into the median and look like a spike. Once known, a quiet week keeps their last persistent gearscore. A week is used when at least half that cohort is known. A straight line is fitted through those weekly medians. Smoothness falls as the residual wobble grows (250 gearscore of residual wipes it). Pace scores the slope: a steady climb around 30–80 gearscore a week is the high band, a falling median is weak, and a single week that holds more than 55% of the net rise cuts the pace by a quarter. Stability is 55% smoothness and 45% pace. Fewer than 3 usable weeks sits at 58.",
+      "The line follows members already known in the first 45% of the guild's own timeline, so a late first sighting does not walk into the median and look like a spike. Once known, a quiet week keeps their last persistent gearscore. A week is used when at least half that cohort is known. A straight line is fitted through those weekly medians. Smoothness falls as the residual wobble grows (250 gearscore of residual wipes it). Pace scores the slope: a steady climb around 30–80 gearscore a week is the high band, a falling median is weak, and a single week that holds more than 55% of the net rise cuts the pace by a quarter. Stability is 55% smoothness and 45% pace. Fewer than 3 usable weeks sits at 58. Known guild hoppers then cut that result by up to 32 points, in proportion to how much of the logged roster they are.",
   },
   land: {
     title: "Land",
     formula:
-      "Each plot contributes its building size. New-player-zone plots count at 25%. Plots listed for sale count at 35%. A protected plot that is not for sale counts at 108%. Mass = 100 × (1 − e^(−size/12,000)). Breadth is the share of combatants who own a plot that is not for sale. Land is 75% mass and 25% breadth. If a dump has owner totals but no plot rows, those totals are used instead.",
+      "Plots are counted for members still on the roll. New-player-zone plots count at 25%. Plots listed for sale count at 35%. A protected plot that is not for sale counts at 108%. Mass = 100 × (1 − e^(−size/12,000)). Breadth is the share of the roll who own a plot that is not for sale. Land is 75% mass and 25% breadth. If a dump has owner totals but no plot rows, those totals are used instead. Once a log had plots and a shock removes them, the member land total is not put back.",
   },
   family: {
     title: "Families",
@@ -106,6 +109,13 @@ type WorkingMember = {
   persistentGear: number;
   plotSize: number;
   plotCount: number;
+  listedGuild: string | null;
+  latestExportSeen: number;
+  onRoll: boolean;
+  leftGuild: boolean;
+  leftNote: string | null;
+  gearedUp: boolean;
+  hopper: boolean;
 };
 
 type WorkingGuild = {
@@ -114,6 +124,13 @@ type WorkingGuild = {
   exportedAt: number;
   logCount: number;
   members: WorkingMember[];
+  /** True when a loaded export listed plots. An empty list after that means they were lost, not that the log never had them. */
+  trackedLand: boolean;
+  gearUps: number;
+  gearDepartures: number;
+  /** Share of logged members whose name also appears in another loaded guild. */
+  hopperShare: number;
+  hoppers: number;
 };
 
 function clamp(n: number, lo: number, hi: number): number {
@@ -163,13 +180,15 @@ function piecewise(x: number, pts: [number, number][]): number {
 
 function gearCurve(gs: number): number {
   return piecewise(gs, [
-    [3000, 8],
-    [4500, 30],
-    [5500, 50],
-    [6500, 72],
-    [7200, 85],
-    [8000, 96],
-    [8800, 100],
+    [0, 0],
+    [1500, 8],
+    [2500, 16],
+    [3500, 30],
+    [4500, 44],
+    [5500, 58],
+    [6500, 73],
+    [7500, 86],
+    [8500, 100],
   ]);
 }
 
@@ -320,6 +339,13 @@ function buildMember(row: PlayerRow, gear: GearEvent[], pings: Ping[], homes: Ho
     persistentGear,
     plotSize: ownHomes.reduce((s, h) => s + h.size, 0),
     plotCount: ownHomes.length,
+    listedGuild: row.guild ?? null,
+    latestExportSeen: 0,
+    onRoll: false,
+    leftGuild: false,
+    leftNote: null,
+    gearedUp: false,
+    hopper: false,
   };
 }
 
@@ -338,18 +364,47 @@ function mergeDumps(dumps: GuildDump[]): WorkingGuild[] {
     const pingBy = new Map<string, Ping[]>();
     const homeBy = new Map<string, HomeRow[]>();
     const rows = new Map<string, PlayerRow>();
+    const latestExportByName = new Map<string, number>();
+    let newestExport = 0;
     for (const dump of ordered) {
+      const exported = Date.parse(dump.exportedAt);
+      if (Number.isFinite(exported)) newestExport = Math.max(newestExport, exported);
       for (const g of dump.gear) gearBy.set(g.name.toLowerCase(), dedupeGear([...(gearBy.get(g.name.toLowerCase()) ?? []), g]));
       for (const p of dump.pings) pingBy.set(p.name.toLowerCase(), dedupePings([...(pingBy.get(p.name.toLowerCase()) ?? []), p]));
       for (const h of dump.homes) homeBy.set(h.name.toLowerCase(), dedupeHomes([...(homeBy.get(h.name.toLowerCase()) ?? []), h]));
-      for (const row of dump.players) rows.set(row.name.toLowerCase(), row);
+      for (const row of dump.players) {
+        const key = row.name.toLowerCase();
+        rows.set(key, row);
+        if (Number.isFinite(exported)) latestExportByName.set(key, exported);
+      }
     }
-    const members = [...rows.entries()].map(([key, row]) =>
-      buildMember(row, gearBy.get(key) ?? [], pingBy.get(key) ?? [], homeBy.get(key) ?? []),
-    );
+    const members = [...rows.entries()].map(([key, row]) => {
+      const member = buildMember(row, gearBy.get(key) ?? [], pingBy.get(key) ?? [], homeBy.get(key) ?? []);
+      member.latestExportSeen = latestExportByName.get(key) ?? 0;
+      if (ordered.length > 1 && member.latestExportSeen < newestExport) {
+        member.leftGuild = true;
+        member.leftNote = "missing from the later guild export";
+      }
+      if (member.listedGuild && member.listedGuild.trim() !== guild) {
+        member.leftGuild = true;
+        member.leftNote = `listed in ${member.listedGuild}`;
+      }
+      return member;
+    });
     const side = mode(members.map((m) => m.side).filter((s): s is string => !!s));
     const exportedAt = Math.max(...ordered.map((d) => Date.parse(d.exportedAt)));
-    guilds.push({ guild, side, exportedAt, logCount: ordered.length, members });
+    guilds.push({
+      guild,
+      side,
+      exportedAt,
+      logCount: ordered.length,
+      members,
+      trackedLand: ordered.some((dump) => dump.homes.length > 0),
+      gearUps: 0,
+      gearDepartures: 0,
+      hopperShare: 0,
+      hoppers: 0,
+    });
   }
   return guilds;
 }
@@ -392,15 +447,71 @@ function mode(values: string[]): string | null {
   return [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
 }
 
-function isCombatant(m: WorkingMember): boolean {
-  return (m.level >= 50 || m.ancestral >= 1) && m.persistentGear >= 3000;
+function memberLastActivity(member: WorkingMember): number | null {
+  const times: number[] = [];
+  if (member.lastSeen) times.push(member.lastSeen);
+  for (const ping of member.pings) times.push(ping.end * 1000);
+  for (const event of member.gear) times.push(event.at);
+  return times.length ? Math.max(...times) : null;
+}
+
+function annotateRoster(guilds: WorkingGuild[]) {
+  const best = new Map<string, { guild: string; last: number }>();
+  const seenIn = new Map<string, Set<string>>();
+  for (const guild of guilds) {
+    for (const member of guild.members) {
+      const last = memberLastActivity(member) ?? 0;
+      const key = member.name.toLowerCase();
+      const current = best.get(key);
+      if (!current || last > current.last) best.set(key, { guild: guild.guild, last });
+      const guildsForName = seenIn.get(key) ?? new Set<string>();
+      guildsForName.add(guild.guild);
+      seenIn.set(key, guildsForName);
+    }
+  }
+  for (const guild of guilds) {
+    let ups = 0;
+    let departures = 0;
+    let hoppers = 0;
+    for (const member of guild.members) {
+      const last = memberLastActivity(member);
+      const key = member.name.toLowerCase();
+      const net = member.series.length >= 2 ? member.series[member.series.length - 1].gs - member.series[0].gs : 0;
+      member.gearedUp = net >= GEAR_UP_GAIN;
+      member.hopper = (seenIn.get(key)?.size ?? 0) > 1;
+      if (member.hopper) hoppers += 1;
+      const moved = best.get(key);
+      if (moved && moved.guild !== guild.guild && moved.last > (last ?? 0)) {
+        member.leftGuild = true;
+        member.leftNote = `later seen in ${moved.guild}`;
+      }
+      const fresh = last != null && guild.exportedAt - last < RECENT_DAYS * DAY_MS;
+      member.onRoll = !member.leftGuild && fresh;
+      if (member.gearedUp) {
+        ups += 1;
+        if (!member.onRoll) departures += 1;
+      }
+    }
+    guild.gearUps = ups;
+    guild.gearDepartures = departures;
+    guild.hoppers = hoppers;
+    guild.hopperShare = membersShare(hoppers, guild.members.length);
+  }
+}
+
+function membersShare(count: number, roster: number): number {
+  return roster > 0 ? count / roster : 0;
+}
+
+function hopperCut(share: number): number {
+  return 32 * clamp(share, 0, 1);
 }
 
 function familyIndex(guilds: WorkingGuild[]): Map<string, Map<string, number>> {
   const index = new Map<string, Map<string, number>>();
   for (const g of guilds) {
     for (const m of g.members) {
-      if (!m.family) continue;
+      if (!m.onRoll || !m.family) continue;
       const row = index.get(m.family) ?? new Map<string, number>();
       row.set(g.guild, (row.get(g.guild) ?? 0) + 1);
       index.set(m.family, row);
@@ -516,34 +627,32 @@ function scoreGuild(
   notes: string[],
 ): GuildScore {
   const members = guild.members;
-  const combat = members.filter(isCombatant);
-  const pool = combat.length ? combat : members;
+  const pool = members.filter((m) => m.onRoll);
   const gears = pool.map((m) => m.persistentGear);
   const meanGear = gears.reduce((a, b) => a + b, 0) / (gears.length || 1);
   const p10 = percentile(gears, 0.1);
   const p25 = percentile(gears, 0.25);
   const p50 = percentile(gears, 0.5);
-  const p75 = percentile(gears, 0.75);
   const p90 = percentile(gears, 0.9);
-  const gearValue = 0.7 * gearCurve(meanGear) + 0.3 * gearCurve(p75);
+  const gearValue = pool.length ? 0.65 * gearCurve(p25) + 0.35 * gearCurve(p50) : 0;
 
-  const fighters = pool.filter((m) => m.persistentGear >= 4000).length;
-  const depth = pool.filter((m) => m.persistentGear >= 5500).length;
+  const fighters = pool.length;
+  const depth = pool.filter((m) => m.persistentGear >= 5000).length;
   const numbersValue =
-    100 * (0.72 * (1 - Math.exp(-fighters / 35)) + 0.28 * (1 - Math.exp(-depth / 18)));
+    100 * (0.72 * (1 - Math.exp(-fighters / 40)) + 0.28 * (1 - Math.exp(-depth / 22)));
 
   const span = p50 > 0 ? (p90 - p10) / p50 : 1;
-  const cohesion = 0.65 * (p50 > 0 ? p25 / p50 : 0) + 0.35 * clamp(1 - span, 0, 1);
+  const cohesion = pool.length ? 0.6 * clamp(p50 > 0 ? p25 / p50 : 0, 0, 1) + 0.4 * clamp(1 - span, 0, 1) : 0;
   const spreadValue = 100 * clamp(cohesion, 0, 1);
 
-  const rates = members.map((m) => m.weeklyRate).filter((r): r is number => r != null);
+  const rates = pool.map((m) => m.weeklyRate).filter((r): r is number => r != null);
   const medianRate = rates.length ? median(rates) : 0;
   const progRaw = rates.length ? progressionCurve(medianRate) : 50;
   const progConf = rates.length >= 8 ? 1 : rates.length >= 4 ? 0.7 : rates.length > 0 ? 0.35 : 0;
   const progressionValue = blendThin(progRaw, progConf, 50);
-  const dropsIgnored = members.reduce((s, m) => s + m.dropsIgnored, 0);
+  const dropsIgnored = pool.reduce((s, m) => s + m.dropsIgnored, 0);
 
-  const dayCounts = members.map((m) => m.activeDays);
+  const dayCounts = pool.map((m) => m.activeDays);
   const gi = gini(dayCounts);
   const positive = dayCounts.filter((d) => d > 0);
   const dayMed = positive.length ? median(positive) : 0;
@@ -552,9 +661,17 @@ function scoreGuild(
   const maxDays = dayCounts.length ? Math.max(...dayCounts) : 0;
   const loyConf = clamp((maxDays - 2) / 6, 0, 1);
   const loyaltyRaw = 100 * (0.5 * (1 - gi) + 0.5 * bench);
-  const loyaltyValue = blendThin(loyaltyRaw, loyConf, 58);
+  const activityValue = pool.length ? blendThin(loyaltyRaw, loyConf, 58) : 58;
+  const ups = guild.gearUps;
+  const gearLeft = guild.gearDepartures;
+  let retainValue = 72;
+  if (ups > 0) {
+    retainValue = 100 * (1 - gearLeft / ups);
+    if (ups < 4) retainValue = blendThin(retainValue, ups / 4, 72);
+  }
+  const loyaltyValue = Math.max(0, 0.4 * activityValue + 0.6 * retainValue - hopperCut(guild.hopperShare));
 
-  const { weeks, medians } = weeklySeries(members);
+  const { weeks, medians } = weeklySeries(pool);
   let stabilityValue = 58;
   let slope = 0;
   let residual = 0;
@@ -575,15 +692,17 @@ function scoreGuild(
     }
     stabilityValue = 100 * (0.55 * smooth + 0.45 * (pace / 100));
   }
+  stabilityValue = Math.max(0, stabilityValue - hopperCut(guild.hopperShare));
 
   let usable = 0;
   const owners = new Set<string>();
   const regionMap = new Map<string, LandRegion>();
-  const homes = members.flatMap((m) => m.homes);
+  const homes = pool.flatMap((m) => m.homes);
+  const poolNames = new Set(pool.map((m) => m.name));
   if (homes.length) {
     for (const h of homes) {
       usable += plotWeight(h, guild.exportedAt);
-      if (!h.forSale) owners.add(h.name);
+      if (!h.forSale && poolNames.has(h.name)) owners.add(h.name);
       const key = h.region ?? "Unknown region";
       const row = regionMap.get(key) ?? { region: key, plots: 0, size: 0, forSale: 0 };
       row.plots += 1;
@@ -591,9 +710,9 @@ function scoreGuild(
       if (h.forSale) row.forSale += 1;
       regionMap.set(key, row);
     }
-  } else {
-    for (const m of members) {
-      if (m.land && m.land > 0) {
+  } else if (!guild.trackedLand) {
+    for (const m of pool) {
+      if (m.land && m.land > 0 && poolNames.has(m.name)) {
         usable += m.land;
         owners.add(m.name);
       }
@@ -604,7 +723,7 @@ function scoreGuild(
   const landValue = 0.75 * mass + 0.25 * breadth;
 
   const famCounts = new Map<string, number>();
-  for (const m of members) {
+  for (const m of pool) {
     if (!m.family) continue;
     famCounts.set(m.family, (famCounts.get(m.family) ?? 0) + 1);
   }
@@ -629,7 +748,7 @@ function scoreGuild(
   const homo = homoWeight ? homoWeighted / homoWeight : 0.7;
   const familyValue = 100 * (0.4 * variety + 0.35 * homo + 0.25 * clamp(domTerm, 0, 1));
 
-  const { up, down } = regradeStats(members);
+  const { up, down } = regradeStats(pool);
   const evidence = up + down;
   const rate = (up + 1) / (up + down + 2);
   const regradeRaw = 50 + (rate - 0.5) * 100;
@@ -638,12 +757,12 @@ function scoreGuild(
   const raw: Record<ComponentKey, { value: number; detail: string; thin: boolean }> = {
     gear: {
       value: gearValue,
-      detail: `Mean ${Math.round(meanGear).toLocaleString("en-GB")} · upper quartile ${Math.round(p75).toLocaleString("en-GB")}`,
+      detail: `Baseline ${Math.round(p25).toLocaleString("en-GB")} · median ${Math.round(p50).toLocaleString("en-GB")} · mean ${Math.round(meanGear).toLocaleString("en-GB")}`,
       thin: pool.length < 5,
     },
     numbers: {
       value: numbersValue,
-      detail: `${fighters} fighters at 4,000+ · ${depth} at 5,500+`,
+      detail: `${fighters} on the roll · ${depth} at 5,000+`,
       thin: false,
     },
     spread: {
@@ -660,15 +779,15 @@ function scoreGuild(
     },
     loyalty: {
       value: loyaltyValue,
-      detail: `Gini ${gi.toFixed(2)} · ${Math.round(bench * 100)}% of the roster on the internal bench · busiest member ${maxDays} days`,
+      detail: `${guild.gearDepartures} of ${guild.gearUps} who gained ${GEAR_UP_GAIN}+ GS then left or went unseen for ${RECENT_DAYS} days · ${guild.hoppers} guild hoppers · Gini ${gi.toFixed(2)} on the current roll`,
       thin: loyConf < 0.85,
     },
     stability: {
       value: stabilityValue,
       detail:
         medians.length >= 3
-          ? `Median slope ${slope >= 0 ? "+" : ""}${Math.round(slope)} GS/week · residual ±${Math.round(residual)}${spiked ? " · one week holds the rise" : ""}`
-          : "Fewer than three weeks with a measured median",
+          ? `Median slope ${slope >= 0 ? "+" : ""}${Math.round(slope)} GS/week · residual ±${Math.round(residual)}${spiked ? " · one week holds the rise" : ""} · ${guild.hoppers} guild hoppers`
+          : `Fewer than three weeks with a measured median · ${guild.hoppers} guild hoppers`,
       thin: medians.length < 4,
     },
     land: {
@@ -699,7 +818,7 @@ function scoreGuild(
   const power = round1(components.reduce((s, c) => s + c.points, 0));
 
   const bins: { label: string; count: number }[] = [];
-  for (let edge = 3000; edge < 9000; edge += 500) {
+  for (let edge = 0; edge < 9000; edge += 1000) {
     const count = gears.filter((g) => g >= edge && g < edge + 500).length;
     bins.push({ label: `${(edge / 1000).toFixed(1)}k`, count });
   }
@@ -714,7 +833,9 @@ function scoreGuild(
       ancestral: m.ancestral,
       liveGear: m.liveGear,
       persistentGear: Math.round(m.persistentGear),
-      combatant: isCombatant(m),
+      combatant: m.onRoll,
+      gearedThenLeft: m.gearedUp && !m.onRoll,
+      hopper: m.hopper,
       activeDays: m.activeDays,
       weeklyRate: m.weeklyRate == null ? null : Math.round(m.weeklyRate),
       dropsIgnored: m.dropsIgnored,
@@ -730,7 +851,7 @@ function scoreGuild(
     exportedAt: new Date(guild.exportedAt).toISOString(),
     logCount: guild.logCount,
     roster: members.length,
-    combatants: combat.length,
+    combatants: pool.length,
     fighters,
     depth,
     meanGear: Math.round(meanGear),
@@ -838,6 +959,7 @@ function applyScenario(guild: WorkingGuild, scenario: ScenarioId): { guild: Work
 
 export function scoreDumps(dumps: GuildDump[], weights: Weights = DEFAULT_WEIGHTS): ScenarioBundle[] {
   const base = mergeDumps(dumps);
+  annotateRoster(base);
   const bundles: ScenarioBundle[] = [];
   const scenarios: ScenarioId[] = ["current", "dire", "stable", "prosperity"];
   for (const guild of base) {

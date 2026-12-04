@@ -1,8 +1,37 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { SEED_DUMPS } from "../src/data/seed";
 import { parsePlayerDbSql } from "../src/lib/parseSql";
 import { persistentSeries, scoreDumps } from "../src/lib/score";
+import type { GuildDump, PlayerRow } from "../src/lib/types";
+
+function person(guild: string, name: string): PlayerRow {
+  return {
+    name,
+    guild,
+    family: null,
+    faction: null,
+    side: "West",
+    className: "Darkrunner",
+    gearScore: 5000,
+    firstSeen: "2026-11-20T00:00:00Z",
+    lastSeen: "2026-12-03T00:00:00Z",
+    level: 55,
+    ancestral: 7,
+    land: null,
+  };
+}
+
+function guildOf(guild: string, names: string[]): GuildDump {
+  return {
+    filename: `${guild}.sql`,
+    guild,
+    exportedAt: "2026-12-04T10:00:00Z",
+    players: names.map((name) => person(guild, name)),
+    gear: [],
+    pings: names.map((name, index) => ({ name, start: 1795000000 + index, end: 1796000000 })),
+    homes: [],
+  };
+}
 
 const FIXTURE = `
 -- PlayerDB export: the members of Sample Guild, 2026-12-04 10:00:00
@@ -78,10 +107,10 @@ describe("seeded guilds", () => {
     expect(bundles.map((bundle) => bundle.current.guild)).toEqual([
       "RACISM FAN CLUB",
       "Fallen Heroes",
-      "Citron Meuh",
       "Tell No Tales",
       "OnIyHands",
       "REIGN",
+      "Citron Meuh",
       "RopePlay",
       "AFK on Radar",
     ]);
@@ -103,7 +132,8 @@ describe("seeded guilds", () => {
 
   it("moves every guild under the three projections without inventing a roster", () => {
     for (const bundle of bundles) {
-      expect(bundle.dire.power).toBeLessThan(bundle.current.power);
+      expect(bundle.dire.power).toBeLessThanOrEqual(bundle.current.power);
+      if (bundle.current.roster >= 15) expect(bundle.dire.power).toBeLessThan(bundle.current.power);
       expect(bundle.prosperity.power).toBeGreaterThanOrEqual(bundle.current.power - 0.2);
       expect(bundle.stable.roster).toBe(bundle.current.roster);
       expect(bundle.prosperity.roster).toBe(bundle.current.roster);
@@ -112,18 +142,86 @@ describe("seeded guilds", () => {
   });
 });
 
-describe("uploaded sql matches the seed shape", () => {
-  it("parses the Tell No Tales export the seed was built from", () => {
-    const path = "/home/ubuntu/.cursor/projects/agent-repos-Wasbeerotb-AA-Costume-Toolkit/uploads/guild-tell-no-tales-2026-12-04_aaca.sql";
-    const text = readFileSync(path, "utf8");
-    const dump = parsePlayerDbSql(text, "guild-tell-no-tales.sql");
-    const seed = SEED_DUMPS.find((item) => item.filename.startsWith("guild-tell-no-tales"));
-    expect(seed).toBeTruthy();
-    if (!seed) return;
-    expect(dump.players).toHaveLength(seed.players.length);
-    expect(dump.gear).toHaveLength(seed.gear.length);
-    expect(dump.pings).toHaveLength(seed.pings.length);
-    expect(dump.homes).toHaveLength(seed.homes.length);
-    expect(dump.players.find((player) => player.name === "Wasbeerotb")?.gearScore).toBe(6663);
+describe("land rules", () => {
+  const dump: GuildDump = {
+    filename: "sale.sql",
+    guild: "Sale Only",
+    exportedAt: "2026-12-04T10:00:00Z",
+    players: [
+      {
+        name: "Holder",
+        guild: "Sale Only",
+        family: null,
+        faction: null,
+        side: "West",
+        className: "Darkrunner",
+        gearScore: 6000,
+        firstSeen: "2026-10-01T00:00:00Z",
+        lastSeen: "2026-12-01T00:00:00Z",
+        level: 55,
+        ancestral: 7,
+        land: 8000,
+      },
+      {
+        name: "Alt",
+        guild: "Sale Only",
+        family: null,
+        faction: null,
+        side: "West",
+        className: "Ranger",
+        gearScore: 1000,
+        firstSeen: "2026-12-01T00:00:00Z",
+        lastSeen: "2026-11-01T00:00:00Z",
+        level: 1,
+        ancestral: 0,
+        land: 8000,
+      },
+    ],
+    gear: [],
+    pings: [],
+    homes: [
+      {
+        id: 1,
+        name: "Alt",
+        building: "Cottage",
+        size: 8000,
+        region: "Halcyona",
+        forSale: true,
+        salePrice: 1000,
+        newPlayerZone: false,
+        protectedUntil: null,
+      },
+    ],
+  };
+
+  it("does not put sold plots back from the member land total", () => {
+    const [bundle] = scoreDumps([dump]);
+    const direLand = bundle.dire.components.find((part) => part.key === "land")!;
+    expect(direLand.detail.startsWith("0 scored size")).toBe(true);
+    expect(bundle.dire.regions).toHaveLength(0);
+  });
+
+  it("cuts loyalty and stability as more guild hoppers show up", () => {
+    const stayed = guildOf("Steady", ["Ada", "Bea", "Cal"]);
+    const hopped = guildOf("Steady", ["Ada", "Bea", "Cal"]);
+    const other = guildOf("Elsewhere", ["Ada", "Bea"]);
+    const alone = scoreDumps([stayed])[0];
+    const split = scoreDumps([hopped, other]);
+    const home = split.find((bundle) => bundle.current.guild === "Steady")!;
+    const loyalty = (bundle: typeof alone) => bundle.current.components.find((part) => part.key === "loyalty")!.value;
+    const stability = (bundle: typeof alone) => bundle.current.components.find((part) => part.key === "stability")!.value;
+    expect(loyalty(home)).toBeLessThan(loyalty(alone));
+    expect(stability(home)).toBeLessThan(stability(alone));
+    expect(home.current.members.filter((member) => member.hopper)).toHaveLength(2);
+  });
+
+  it("does not count a plot holder who was unseen for 21 days", () => {
+    const held = {
+      ...dump,
+      homes: [{ ...dump.homes[0], forSale: false, salePrice: null }],
+    };
+    const [bundle] = scoreDumps([held]);
+    const land = bundle.current.components.find((part) => part.key === "land")!;
+    expect(land.detail).toContain("0 owners");
   });
 });

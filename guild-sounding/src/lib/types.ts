@@ -1,5 +1,6 @@
 export type PlayerRow = {
   name: string;
+  guild: string | null;
   family: string | null;
   faction: string | null;
   side: string | null;
@@ -82,6 +83,8 @@ export type MemberView = {
   liveGear: number | null;
   persistentGear: number;
   combatant: boolean;
+  gearedThenLeft: boolean;
+  hopper: boolean;
   activeDays: number;
   weeklyRate: number | null;
   dropsIgnored: number;
