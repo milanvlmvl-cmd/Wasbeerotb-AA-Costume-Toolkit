@@ -1,0 +1,6 @@
+AAPak.cs and SubStream.cs are taken from AAEmu
+(https://github.com/AAEmu/AAEmu, AAEmu.Commons/Utils/AAPak), which credits
+https://github.com/ZeromusXYZ/AAEmu-Packer as the original source.
+
+They are MIT licensed. See LICENSE.MIT in this folder.
+GameException.cs is a two-line stand-in so paktool can build without the rest of AAEmu.Commons.

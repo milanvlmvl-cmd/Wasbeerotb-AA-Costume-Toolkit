@@ -10,6 +10,8 @@ dist/
 # C# build outputs
 tools/paktool/bin/
 tools/paktool/obj/
+tools/setup/**/bin/
+tools/setup/**/obj/
 
 # Game data, backups, journals, and build output stay out of git
 refs/

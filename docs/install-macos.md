@@ -78,7 +78,7 @@ This guide covers both the **precompiled release** and **from-source** installat
 
 2. **Obtain or build `paktool`:**
    - **From release:** Copy the matching `osx-arm64` or `osx-x64` `paktool` binary into `tools/paktool/bin/Release/paktool`, then run `xattr -d com.apple.quarantine tools/paktool/bin/Release/paktool && chmod +x tools/paktool/bin/Release/paktool`.
-   - **From source:** Requires the sibling `AAEmu.Commons` project referenced in `tools/paktool/paktool.csproj` and the .NET 10 SDK:
+   - **From source:** Requires the .NET 10 SDK (`tools/paktool/Vendor` already contains the AAPak sources):
      ```bash
      # Apple Silicon:
      dotnet publish tools/paktool/paktool.csproj -c Release -r osx-arm64 --self-contained true -p:PublishSingleFile=true -o tools/paktool/bin/Release

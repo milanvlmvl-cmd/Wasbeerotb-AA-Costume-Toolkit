@@ -14,60 +14,36 @@ This guide covers both the **precompiled release** (recommended for artists) and
 
 ---
 
-## Option A — Precompiled Release (Recommended)
+## Option A — Setup program (Recommended)
 
-1. **Download and extract** `aacm-<version>-win-x64.zip` from the GitHub Releases page to a permanent folder, for example:
-   ```text
-   C:\Tools\aa-costume-maker\
-   ```
-   Inside you will find:
-   - `aacm.exe` (or the wheel + `install-win.ps1` if installing into a Python venv)
-   - `paktool.exe` (self-contained .NET binary — no .NET runtime install needed)
-   - `aa_costume_maker.zip` (Blender add-on)
-   - `aacm.local.example.json`
+1. **Download** `AACostumeMaker-<version>-Setup-win-x64.exe` from the GitHub Releases page.
+2. **SmartScreen:** the setup program is an unsigned local build. If Windows blocks it, choose **More info → Run anyway**. You can also right-click the file → **Properties** → check **Unblock** → **OK**.
+3. **Close Blender**, then run the setup program. It installs into `%LOCALAPPDATA%\AA Costume Maker` (no administrator rights). You can pick another folder.
+4. **AAClassic `game_pak`:**
+   - If this PC does not already have a working copy, browse to the `game_pak` file in your AAClassic install.
+   - Setup **copies** that file to `%LOCALAPPDATA%\AA Costume Maker\paks\aaclassic\game_pak` and marks the copy read-only. The game folder is not modified, and the tools never read assets from it.
+   - If a copy is already there and still matches the file you pick, setup leaves it in place. Leave the field blank to keep the copy that is already installed.
+5. **Optional ArcheAge 1.2 paths** (not copied). Fill these in only if you test costumes on a local 1.2 client. `Test on 1.2` writes to that live `game_pak` through a journal, which is separate from the AAClassic copy.
+6. **Blender:** every detected Blender 4.0 or newer is checked. Use **Add blender.exe…** if yours lives somewhere else. Setup installs `aa_costume_maker`, enables it, and sets **aacm CLI Executable** and **Reference Library Folder**.
+7. Wait for the copy and for **refs build** / the costume catalog. A full `game_pak` is several GB, so the copy takes a while.
+8. Open Blender, press **`N`** in the 3D Viewport, and open the **AA Costume** tab. **CLI** at the bottom of **Project & Metadata** should report `aacm 0.7.0` (or the release you installed).
 
-2. **SmartScreen / Antivirus note:** Because `paktool.exe` and `aacm.exe` are unsigned local binaries, Windows SmartScreen or Defender may prompt on first run. Right-click the `.zip` before extracting → **Properties** → check **Unblock** → **Apply** (or run in PowerShell):
-   ```powershell
-   Unblock-File -Path "$env:USERPROFILE\Downloads\aacm-*-win-x64.zip"
-   ```
+Run **AA Costume Maker Setup** from the Start menu later if you need to point it at a different `game_pak` or another Blender version.
 
-3. **Create `aacm.local.json`** in `C:\Tools\aa-costume-maker\`:
-   ```json
-   {
-     "paks": {
-       "1.2": "C:/Games/ArcheAge_1.2/game_pak",
-       "aac35": "C:/Work/aaclassic-readonly-copy/game_pak"
-     },
-     "refs_dir": "C:/Tools/aa-costume-maker/refs",
-     "db_paths": [
-       "C:/Games/ArcheAge_1.2/game/db/compact.sqlite3",
-       "C:/Server/AAEmu.Game/Data/compact.sqlite3"
-     ],
-     "paktool": "C:/Tools/aa-costume-maker/paktool.exe"
-   }
-   ```
-   *(Forward slashes `/` work cleanly in JSON on Windows and avoid double-backslash escaping.)*
+`aacm-<version>-win-x64.zip` on the same release page is the same `aacm.exe`, `paktool.exe`, and add-on without the guided setup. Use it only if you want to place the files yourself. In that case create `aacm.local.json` next to `aacm.exe` and set `paks.aac35` to **your copy** of `game_pak`, not the live game folder:
 
-4. **Build the reference library** in PowerShell:
-   ```powershell
-   cd C:\Tools\aa-costume-maker
-   .\aacm.exe refs build --target 1.2
-   .\aacm.exe refs check --target 1.2
-   # Optional (if you configured paks.aac35):
-   .\aacm.exe refs build --target aac35
-   .\aacm.exe refs check --target aac35
-   ```
+```json
+{
+  "paks": {
+    "aac35": "C:/Users/you/AppData/Local/AA Costume Maker/paks/aaclassic/game_pak"
+  },
+  "refs_dir": "C:/Users/you/AppData/Local/AA Costume Maker/refs",
+  "db_paths": [],
+  "paktool": "C:/Users/you/AppData/Local/AA Costume Maker/paktool.exe"
+}
+```
 
-5. **Install the Blender add-on:**
-   - Open Blender → **Edit → Preferences → Add-ons** → top-right dropdown (**∨**) → **Install from Disk...**
-   - Select `aa_costume_maker.zip` and enable **Object: AA Costume Maker**.
-   - *(Manual alternative: unzip `aa_costume_maker/` into `%APPDATA%\Blender Foundation\Blender\<ver>\scripts\addons\`.)*
-
-6. **Configure Add-on Preferences:**
-   - Expand **AA Costume Maker** in Blender's Add-ons list:
-     - **aacm CLI Executable:** `C:\Tools\aa-costume-maker\aacm.exe`
-     - **Reference Library Folder:** `C:\Tools\aa-costume-maker\refs`
-   - Click **Save Preferences**, press **`N`** in the 3D Viewport, open the **AA Costume** tab, and click **CLI** at the bottom of **Project & Metadata**. It should report `aacm 0.1.0` (or the release version).
+Then run `.\aacm.exe refs build --target aac35` and `.\aacm.exe donors list --target aac35 --refresh`, and install `aa_costume_maker.zip` from Blender's **Install from Disk…**.
 
 ---
 
@@ -85,12 +61,12 @@ This guide covers both the **precompiled release** (recommended for artists) and
 
 2. **Obtain or build `paktool.exe`:**
    - **Easiest:** Copy `paktool.exe` from the Windows release bundle into `tools\paktool\bin\Release\paktool.exe` (or set `"paktool"` in `aacm.local.json` / `$env:AACM_PAKTOOL`).
-   - **Build from source:** Requires the sibling `AAEmu.Commons` project referenced in `tools/paktool/paktool.csproj` and the .NET 10 SDK:
+   - **Build from source:** The .NET 10 SDK is enough. `tools/paktool/Vendor` already contains the MIT-licensed AAPak sources:
      ```powershell
      dotnet publish tools\paktool\paktool.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o tools\paktool\bin\Release
      ```
 
-3. **Create `aacm.local.json`** at the repository root (see Step 3 above) and run:
+3. **Create `aacm.local.json`** at the repository root (same fields as the example under Option A) and run:
    ```powershell
    aacm refs build --target 1.2
    pytest -q
