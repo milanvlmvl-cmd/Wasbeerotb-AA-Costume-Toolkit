@@ -256,7 +256,7 @@ function Dossier({
           <p className="kicker">{view.side ?? "Side unknown"} · {view.logCount} log{view.logCount === 1 ? "" : "s"} · {formatWhen(view.exportedAt)}</p>
           <h2>{view.guild}</h2>
           <p className="muted">
-            {view.combatants} combatants of {view.roster} · floor {formatInt(view.floorGear)} · middle {formatInt(view.medianGear)} · p90 {formatInt(view.ceilGear)}
+            {view.combatants} seen in the last 21 days, of {view.roster} logged · baseline {formatInt(view.floorGear)} · median {formatInt(view.medianGear)} · p90 {formatInt(view.ceilGear)}
           </p>
         </div>
         <div className="big">
@@ -303,7 +303,7 @@ function Dossier({
             </ul>
           </div>
           <div className="card">
-            <h3>Persistent gearscore of combatants</h3>
+            <h3>Persistent gearscore of the current roll</h3>
             <div className="hist" role="img" aria-label={`Histogram of persistent gearscore. ${view.gearBins.map((bin) => `${bin.label} has ${bin.count}`).join(", ")}.`}>
               {view.gearBins.map((bin) => (
                 <div key={bin.label}>
@@ -312,7 +312,7 @@ function Dossier({
                 </div>
               ))}
             </div>
-            <p className="caption">Bins of 500 gearscore, from 3,000. Count is combatants. Source: loaded PlayerDB logs.</p>
+            <p className="caption">Bins of 1,000 gearscore, from 0, for members seen in the 21 days before the export. Source: loaded PlayerDB logs.</p>
           </div>
         </div>
       </div>
@@ -347,6 +347,8 @@ function Dossier({
                 <tr key={member.name} className={member.combatant ? undefined : "dim"}>
                   <td>
                     {member.name}
+                    {member.hopper ? <span className="loss"> · guild hopper</span> : null}
+                    {member.gearedThenLeft ? <span className="loss"> · geared up and left</span> : null}
                     {member.confirmedLoss ? <span className="loss"> · loss held</span> : null}
                     {member.dropsIgnored > 0 ? <span className="muted"> · dip ignored</span> : null}
                   </td>
@@ -367,7 +369,7 @@ function Dossier({
           </table>
         </div>
         <p className="caption swipe-hint">Swipe the table sideways for gear, days, and land.</p>
-        <p className="caption">Active days are distinct Amsterdam dates with a ping, counted inside this guild only. Dim rows are outside the combatant cut (under level 50 with no ancestral level, or under 3,000 persistent gearscore).</p>
+        <p className="caption">Active days are distinct Amsterdam dates with a ping, counted inside this guild only. Dim rows were last seen 21 days or more before the export, or the logs show they left. A gain of 200 or more gearscore followed by that exit counts against loyalty.</p>
       </div>
 
       <div className="grid-2">
@@ -454,7 +456,7 @@ function Method({ weights, onWeight, onReset }: { weights: Weights; onWeight: (k
         Gear, headcount, and land use fixed ArcheAge scales. They are not re-ranked against whoever else you have loaded, so adding a log does not rewrite everyone else’s gear score.
         Activity is the exception on purpose: sighting volume depends on who was scouted, so loyalty uses the shape of activity inside the guild and nothing else.
       </p>
-      <p>A combatant is level 50 or has an ancestral level, and a persistent gearscore of at least 3,000. Passersby stay on the roll and out of the gear and headcount terms.</p>
+      <p>The roll is everyone seen in the 21 days before the export, including very low gearscores. People unseen for 21 days or longer stay off the strength scores. So does anyone the logs show has left: missing from a later export, listed in another guild, or seen later in a different guild that is loaded. Gearing up by 200 or more and then leaving, or then going unseen, pulls loyalty down. A name that shows up in more than one loaded guild is a hopper, and a larger share of hoppers cuts both loyalty and stability, by up to 32 points when the whole log is hoppers.</p>
       {(Object.keys(WEIGHT_COPY) as ComponentKey[]).map((key) => (
         <section key={key}>
           <div className="weight">

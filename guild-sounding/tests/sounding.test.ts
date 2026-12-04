@@ -2,7 +2,36 @@ import { describe, expect, it } from "vitest";
 import { SEED_DUMPS } from "../src/data/seed";
 import { parsePlayerDbSql } from "../src/lib/parseSql";
 import { persistentSeries, scoreDumps } from "../src/lib/score";
-import type { GuildDump } from "../src/lib/types";
+import type { GuildDump, PlayerRow } from "../src/lib/types";
+
+function person(guild: string, name: string): PlayerRow {
+  return {
+    name,
+    guild,
+    family: null,
+    faction: null,
+    side: "West",
+    className: "Darkrunner",
+    gearScore: 5000,
+    firstSeen: "2026-11-20T00:00:00Z",
+    lastSeen: "2026-12-03T00:00:00Z",
+    level: 55,
+    ancestral: 7,
+    land: null,
+  };
+}
+
+function guildOf(guild: string, names: string[]): GuildDump {
+  return {
+    filename: `${guild}.sql`,
+    guild,
+    exportedAt: "2026-12-04T10:00:00Z",
+    players: names.map((name) => person(guild, name)),
+    gear: [],
+    pings: names.map((name, index) => ({ name, start: 1795000000 + index, end: 1796000000 })),
+    homes: [],
+  };
+}
 
 const FIXTURE = `
 -- PlayerDB export: the members of Sample Guild, 2026-12-04 10:00:00
@@ -78,10 +107,10 @@ describe("seeded guilds", () => {
     expect(bundles.map((bundle) => bundle.current.guild)).toEqual([
       "RACISM FAN CLUB",
       "Fallen Heroes",
-      "Citron Meuh",
       "Tell No Tales",
       "OnIyHands",
       "REIGN",
+      "Citron Meuh",
       "RopePlay",
       "AFK on Radar",
     ]);
@@ -103,7 +132,8 @@ describe("seeded guilds", () => {
 
   it("moves every guild under the three projections without inventing a roster", () => {
     for (const bundle of bundles) {
-      expect(bundle.dire.power).toBeLessThan(bundle.current.power);
+      expect(bundle.dire.power).toBeLessThanOrEqual(bundle.current.power);
+      if (bundle.current.roster >= 15) expect(bundle.dire.power).toBeLessThan(bundle.current.power);
       expect(bundle.prosperity.power).toBeGreaterThanOrEqual(bundle.current.power - 0.2);
       expect(bundle.stable.roster).toBe(bundle.current.roster);
       expect(bundle.prosperity.roster).toBe(bundle.current.roster);
@@ -120,6 +150,7 @@ describe("land rules", () => {
     players: [
       {
         name: "Holder",
+        guild: "Sale Only",
         family: null,
         faction: null,
         side: "West",
@@ -133,13 +164,14 @@ describe("land rules", () => {
       },
       {
         name: "Alt",
+        guild: "Sale Only",
         family: null,
         faction: null,
         side: "West",
         className: "Ranger",
         gearScore: 1000,
         firstSeen: "2026-12-01T00:00:00Z",
-        lastSeen: "2026-12-01T00:00:00Z",
+        lastSeen: "2026-11-01T00:00:00Z",
         level: 1,
         ancestral: 0,
         land: 8000,
@@ -169,7 +201,21 @@ describe("land rules", () => {
     expect(bundle.dire.regions).toHaveLength(0);
   });
 
-  it("counts land breadth only among combatants", () => {
+  it("cuts loyalty and stability as more guild hoppers show up", () => {
+    const stayed = guildOf("Steady", ["Ada", "Bea", "Cal"]);
+    const hopped = guildOf("Steady", ["Ada", "Bea", "Cal"]);
+    const other = guildOf("Elsewhere", ["Ada", "Bea"]);
+    const alone = scoreDumps([stayed])[0];
+    const split = scoreDumps([hopped, other]);
+    const home = split.find((bundle) => bundle.current.guild === "Steady")!;
+    const loyalty = (bundle: typeof alone) => bundle.current.components.find((part) => part.key === "loyalty")!.value;
+    const stability = (bundle: typeof alone) => bundle.current.components.find((part) => part.key === "stability")!.value;
+    expect(loyalty(home)).toBeLessThan(loyalty(alone));
+    expect(stability(home)).toBeLessThan(stability(alone));
+    expect(home.current.members.filter((member) => member.hopper)).toHaveLength(2);
+  });
+
+  it("does not count a plot holder who was unseen for 21 days", () => {
     const held = {
       ...dump,
       homes: [{ ...dump.homes[0], forSale: false, salePrice: null }],

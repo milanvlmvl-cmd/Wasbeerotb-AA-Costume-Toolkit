@@ -148,6 +148,7 @@ export function parsePlayerDbSql(text: string, filename: string): GuildDump {
     if (guild) guildCounts.set(guild, (guildCounts.get(guild) ?? 0) + 1);
     players.push({
       name,
+      guild,
       family: str(row[pi.get("family") ?? -1]),
       faction: str(row[pi.get("faction") ?? -1]),
       side: str(row[pi.get("side") ?? -1]),
