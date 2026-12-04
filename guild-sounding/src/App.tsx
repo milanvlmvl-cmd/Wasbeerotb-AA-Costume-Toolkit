@@ -256,7 +256,7 @@ function Dossier({
           <p className="kicker">{view.side ?? "Side unknown"} · {view.logCount} log{view.logCount === 1 ? "" : "s"} · {formatWhen(view.exportedAt)}</p>
           <h2>{view.guild}</h2>
           <p className="muted">
-            {view.combatants} seen in the last 21 days, of {view.roster} logged · baseline {formatInt(view.floorGear)} · median {formatInt(view.medianGear)} · p90 {formatInt(view.ceilGear)}
+            {view.combatants} still carrying weight, of {view.roster} logged · baseline {formatInt(view.floorGear)} · median {formatInt(view.medianGear)} · p90 {formatInt(view.ceilGear)}
           </p>
         </div>
         <div className="big">
@@ -312,7 +312,7 @@ function Dossier({
                 </div>
               ))}
             </div>
-            <p className="caption">Bins of 1,000 gearscore, from 0, for members seen in the 21 days before the export. Source: loaded PlayerDB logs.</p>
+            <p className="caption">Bins of 1,000 gearscore, from 0, for members who still carry weight. Weight fades toward 21 days unseen, faster when they are quieter than their own guild. Source: loaded PlayerDB logs.</p>
           </div>
         </div>
       </div>
@@ -347,6 +347,7 @@ function Dossier({
                 <tr key={member.name} className={member.combatant ? undefined : "dim"}>
                   <td>
                     {member.name}
+                    {member.mentor ? <span className="muted"> · mentor</span> : null}
                     {member.hopper ? <span className="loss"> · guild hopper</span> : null}
                     {member.gearedThenLeft ? <span className="loss"> · geared up and left</span> : null}
                     {member.confirmedLoss ? <span className="loss"> · loss held</span> : null}
@@ -369,7 +370,7 @@ function Dossier({
           </table>
         </div>
         <p className="caption swipe-hint">Swipe the table sideways for gear, days, and land.</p>
-        <p className="caption">Active days are distinct Amsterdam dates with a ping, counted inside this guild only. Dim rows were last seen 21 days or more before the export, or the logs show they left. A gain of 200 or more gearscore followed by that exit counts against loyalty.</p>
+        <p className="caption">Active days are distinct Amsterdam dates with a ping, compared only inside this guild. Dim rows have faded out: 21 days unseen, or absent from the latest export. Going quiet is not leaving. Leaving is gearing up by 200 or more and then showing up in a stronger or tighter guild.</p>
       </div>
 
       <div className="grid-2">
@@ -456,7 +457,7 @@ function Method({ weights, onWeight, onReset }: { weights: Weights; onWeight: (k
         Gear, headcount, and land use fixed ArcheAge scales. They are not re-ranked against whoever else you have loaded, so adding a log does not rewrite everyone else’s gear score.
         Activity is the exception on purpose: sighting volume depends on who was scouted, so loyalty uses the shape of activity inside the guild and nothing else.
       </p>
-      <p>The roll is everyone seen in the 21 days before the export, including very low gearscores. People unseen for 21 days or longer stay off the strength scores. So does anyone the logs show has left: missing from a later export, listed in another guild, or seen later in a different guild that is loaded. Gearing up by 200 or more and then leaving, or then going unseen, pulls loyalty down. A name that shows up in more than one loaded guild is a hopper, and a larger share of hoppers cuts both loyalty and stability, by up to 32 points when the whole log is hoppers.</p>
+      <p>A member's weight starts full if they were just seen and are at least as active as the middle of their own guild. It fades in a straight line to zero at 21 days unseen, and it fades faster when they show up less than their guildmates. Past 21 days they drop out of strength. That fade is not a resignation. The loyalty hit for leaving is only a hopper who gained 200 or more gearscore and is later seen in a loaded guild with a higher gear floor or median, or a tighter gear spread. Loyal members at 6,000 or more who keep showing up are mentors: they add combat strength, stability, and growth. A floor parked around 3,500 does not. That baseline scores about 10 on the gear curve, and it drags progression down.</p>
       {(Object.keys(WEIGHT_COPY) as ComponentKey[]).map((key) => (
         <section key={key}>
           <div className="weight">
