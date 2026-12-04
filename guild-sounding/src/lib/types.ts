@@ -56,8 +56,6 @@ export type Weights = {
   progression: number;
   loyalty: number;
   stability: number;
-  land: number;
-  family: number;
   regrade: number;
 };
 

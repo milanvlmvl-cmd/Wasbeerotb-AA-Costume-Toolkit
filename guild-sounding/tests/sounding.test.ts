@@ -110,8 +110,8 @@ describe("seeded guilds", () => {
       "Citron Meuh",
       "Tell No Tales",
       "OnIyHands",
-      "REIGN",
       "RopePlay",
+      "REIGN",
       "AFK on Radar",
     ]);
   });
@@ -196,8 +196,8 @@ describe("land rules", () => {
 
   it("does not put sold plots back from the member land total", () => {
     const [bundle] = scoreDumps([dump]);
-    const direLand = bundle.dire.components.find((part) => part.key === "land")!;
-    expect(direLand.detail.startsWith("0 scored size")).toBe(true);
+    const direStability = bundle.dire.components.find((part) => part.key === "stability")!;
+    expect(direStability.detail).toContain("land 0 scored size");
     expect(bundle.dire.regions).toHaveLength(0);
   });
 
@@ -267,7 +267,7 @@ describe("land rules", () => {
       homes: [{ ...dump.homes[0], forSale: false, salePrice: null }],
     };
     const [bundle] = scoreDumps([held]);
-    const land = bundle.current.components.find((part) => part.key === "land")!;
-    expect(land.detail).toContain("0 owners");
+    const stability = bundle.current.components.find((part) => part.key === "stability")!;
+    expect(stability.detail).toContain("0 owners");
   });
 });

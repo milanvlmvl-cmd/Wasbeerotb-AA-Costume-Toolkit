@@ -454,7 +454,7 @@ function Method({ weights, onWeight, onReset }: { weights: Weights; onWeight: (k
       <h2>How a guild is scored</h2>
       <p>
         The index is 0–100. Each part is also 0–100, then weighted. Default weights sum to 100, so a part’s points equal its score times its weight.
-        Gear, headcount, and land use fixed ArcheAge scales. They are not re-ranked against whoever else you have loaded, so adding a log does not rewrite everyone else’s gear score.
+        Gear and headcount use fixed ArcheAge scales. They are not re-ranked against whoever else you have loaded, so adding a log does not rewrite everyone else’s gear score.
         Activity is the exception on purpose: sighting volume depends on who was scouted, so loyalty uses the shape of activity inside the guild and nothing else.
       </p>
       <p>A member's weight starts full if they were just seen and are at least as active as the middle of their own guild. It fades in a straight line to zero at 21 days unseen, and it fades faster when they show up less than their guildmates. Past 21 days they drop out of strength. That fade is not a resignation. The loyalty hit for leaving is only a hopper who gained 200 or more gearscore and is later seen in a loaded guild with a higher gear floor or median, or a tighter gear spread. Loyal members at 6,000 or more who keep showing up are mentors: they add combat strength, stability, and growth. A floor parked around 3,500 does not. That baseline scores about 10 on the gear curve, and it drags progression down.</p>

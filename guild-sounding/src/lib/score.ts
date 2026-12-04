@@ -16,7 +16,7 @@ import type {
   Weights,
 } from "./types";
 
-export const FORMULA_VERSION = 4;
+export const FORMULA_VERSION = 5;
 
 const RECENT_DAYS = 21;
 const GEAR_UP_GAIN = 200;
@@ -28,8 +28,6 @@ export const DEFAULT_WEIGHTS: Weights = {
   progression: 14,
   loyalty: 12,
   stability: 12,
-  land: 8,
-  family: 3,
   regrade: 1,
 };
 
@@ -57,22 +55,12 @@ export const WEIGHT_COPY: Record<ComponentKey, { title: string; formula: string 
   loyalty: {
     title: "Loyalty and activity shape",
     formula:
-      "Activity shape stays internal, on members who still carry weight: 1 minus the Gini of their active-day counts, averaged with the share at or above half their own median. Going unseen is not leaving. Leaving is a hopper who gained at least 200 gearscore and whose later sighting is in another loaded guild that is stronger (higher gear floor or median) or more organized (tighter gear cohesion). That poach rate is 45% of loyalty. The other 55% is the activity shape. Hoppers of any kind still trim the result, up to 32 points as their share of the log grows. A mentor core adds up to 10 points back.",
+      "Activity shape stays internal, on members who still carry weight: 1 minus the Gini of their active-day counts, averaged with the share at or above half their own median. Going unseen is not leaving. Leaving is a hopper who gained at least 200 gearscore and whose later sighting is in another loaded guild that is stronger (higher gear floor or median) or more organized (tighter gear cohesion). That poach rate is 45% of the loyalty core. The other 55% is the activity shape. Hoppers of any kind still trim the result, up to 32 points as their share of the log grows. A mentor core adds up to 10 points back. Families are not their own part of the index. They are 12% of loyalty: variety, a penalty when one family dominates, and whether a family's known members sit in this guild.",
   },
   stability: {
     title: "Stability",
     formula:
-      "The line follows members already known in the first 45% of the guild's own timeline who still carry weight, so a late first sighting does not walk into the median and look like a spike. Once known, a quiet week keeps their last persistent gearscore. A week is used when at least half that cohort is known. A straight line is fitted through those weekly medians. Smoothness falls as the residual wobble grows (450 gearscore of residual wipes it). A modest wobble does not separate two active guilds. A flat or rising median is stable. How fast it rises is progression, not stability. A falling median is weak, and a single week that holds more than 55% of the net rise cuts the pace by a fifth. Stability is 55% smoothness and 45% that pace. Fewer than 3 usable weeks sits at 58. Hoppers then cut up to 32 points by their share of the log. Loyal active members at 6,000 gearscore or more add up to 18 points back: they are the part of the roster that holds.",
-  },
-  land: {
-    title: "Land",
-    formula:
-      "Plots are counted for members still on the roll. New-player-zone plots count at 25%. Plots listed for sale count at 35%. A protected plot that is not for sale counts at 108%. Mass = 100 × (1 − e^(−size/12,000)). Breadth is the share of the roll who own a plot that is not for sale. Land is 75% mass and 25% breadth. If a dump has owner totals but no plot rows, those totals are used instead. Once a log had plots and a shock removes them, the member land total is not put back.",
-  },
-  family: {
-    title: "Families",
-    formula:
-      "Variety rewards more families, with diminishing return past about ten (1 − e^(−families/10)). A family that holds more than 35% of the guild's family-tagged members is penalised up to a full loss of the dominance term at 100%. Homogeneity is the size-weighted share of each family's known members, across every loaded log, who sit in this guild. A family seen only here scores 1. No family tags at all: variety 0, homogeneity 0.70 (unknown, not a recorded split). Score = 100 × (0.40 × variety + 0.35 × homogeneity + 0.25 × dominance term).",
+      "The line follows members already known in the first 45% of the guild's own timeline who still carry weight, so a late first sighting does not walk into the median and look like a spike. Once known, a quiet week keeps their last persistent gearscore. A week is used when at least half that cohort is known. A straight line is fitted through those weekly medians. Smoothness falls as the residual wobble grows (450 gearscore of residual wipes it). A modest wobble does not separate two active guilds. A flat or rising median is stable. How fast it rises is progression, not stability. A falling median is weak, and a single week that holds more than 55% of the net rise cuts the pace by a fifth. That gear line is 55% smoothness and 45% pace. Fewer than 3 usable weeks sits at 58. Hoppers then cut up to 32 points by their share of the log. Loyal active members at 6,000 gearscore or more add up to 18 points back. Land is not its own part of the index. It is 18% of stability: plot size, with benches and new-player plots discounted, sales discounted, and protected plots counted a little higher.",
   },
   regrade: {
     title: "Regrade luck",
@@ -831,6 +819,12 @@ function scoreGuild(
   }
   const homo = homoWeight ? homoWeighted / homoWeight : 0.7;
   const familyValue = 100 * (0.4 * variety + 0.35 * homo + 0.25 * clamp(domTerm, 0, 1));
+  const loyaltyWithFamily = clamp(0.88 * loyaltyValue + 0.12 * familyValue, 0, 100);
+  const stabilityWithLand = clamp(0.82 * stabilityValue + 0.18 * landValue, 0, 100);
+  const familyDetail = famCounts.size
+    ? `${famCounts.size} families · largest holds ${Math.round(dominance * 100)}% · homogeneity ${Math.round(homo * 100)}%`
+    : "No family tags in the log";
+  const landDetail = `${Math.round(usable).toLocaleString("en-GB")} scored size · ${owners.size} owners`;
 
   const { up, down } = regradeStats(pool);
   const evidence = up + down;
@@ -862,29 +856,17 @@ function scoreGuild(
       thin: rates.length < 8,
     },
     loyalty: {
-      value: loyaltyValue,
-      detail: `${guild.poaches} of ${guild.gearUps} geared players hopped to a stronger or tighter guild · ${guild.hoppers} hoppers · ${mentors.length} mentors · Gini ${gi.toFixed(2)}`,
+      value: loyaltyWithFamily,
+      detail: `${guild.poaches} of ${guild.gearUps} geared players hopped to a stronger or tighter guild · ${guild.hoppers} hoppers · ${mentors.length} mentors · Gini ${gi.toFixed(2)} · families ${familyDetail}`,
       thin: loyConf < 0.85,
     },
     stability: {
-      value: stabilityValue,
+      value: stabilityWithLand,
       detail:
-        medians.length >= 3
+        (medians.length >= 3
           ? `Median slope ${slope >= 0 ? "+" : ""}${Math.round(slope)} GS/week · residual ±${Math.round(residual)}${spiked ? " · one week holds the rise" : ""} · ${guild.hoppers} guild hoppers`
-          : `Fewer than three weeks with a measured median · ${guild.hoppers} guild hoppers`,
+          : `Fewer than three weeks with a measured median · ${guild.hoppers} guild hoppers`) + ` · land ${landDetail}`,
       thin: medians.length < 4,
-    },
-    land: {
-      value: landValue,
-      detail: `${Math.round(usable).toLocaleString("en-GB")} scored size · ${owners.size} owners`,
-      thin: homes.length === 0 && usable === 0,
-    },
-    family: {
-      value: familyValue,
-      detail: famCounts.size
-        ? `${famCounts.size} families · largest holds ${Math.round(dominance * 100)}% · homogeneity ${Math.round(homo * 100)}%`
-        : "No family tags in the log",
-      thin: !famCounts.size,
     },
     regrade: {
       value: regradeValue,
