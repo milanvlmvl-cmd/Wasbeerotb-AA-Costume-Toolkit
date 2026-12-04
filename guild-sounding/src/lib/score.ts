@@ -114,6 +114,8 @@ type WorkingGuild = {
   exportedAt: number;
   logCount: number;
   members: WorkingMember[];
+  /** True when a loaded export listed plots. An empty list after that means they were lost, not that the log never had them. */
+  trackedLand: boolean;
 };
 
 function clamp(n: number, lo: number, hi: number): number {
@@ -349,7 +351,14 @@ function mergeDumps(dumps: GuildDump[]): WorkingGuild[] {
     );
     const side = mode(members.map((m) => m.side).filter((s): s is string => !!s));
     const exportedAt = Math.max(...ordered.map((d) => Date.parse(d.exportedAt)));
-    guilds.push({ guild, side, exportedAt, logCount: ordered.length, members });
+    guilds.push({
+      guild,
+      side,
+      exportedAt,
+      logCount: ordered.length,
+      members,
+      trackedLand: ordered.some((dump) => dump.homes.length > 0),
+    });
   }
   return guilds;
 }
@@ -580,10 +589,11 @@ function scoreGuild(
   const owners = new Set<string>();
   const regionMap = new Map<string, LandRegion>();
   const homes = members.flatMap((m) => m.homes);
+  const poolNames = new Set(pool.map((m) => m.name));
   if (homes.length) {
     for (const h of homes) {
       usable += plotWeight(h, guild.exportedAt);
-      if (!h.forSale) owners.add(h.name);
+      if (!h.forSale && poolNames.has(h.name)) owners.add(h.name);
       const key = h.region ?? "Unknown region";
       const row = regionMap.get(key) ?? { region: key, plots: 0, size: 0, forSale: 0 };
       row.plots += 1;
@@ -591,9 +601,9 @@ function scoreGuild(
       if (h.forSale) row.forSale += 1;
       regionMap.set(key, row);
     }
-  } else {
+  } else if (!guild.trackedLand) {
     for (const m of members) {
-      if (m.land && m.land > 0) {
+      if (m.land && m.land > 0 && poolNames.has(m.name)) {
         usable += m.land;
         owners.add(m.name);
       }
