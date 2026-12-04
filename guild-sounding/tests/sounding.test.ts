@@ -107,8 +107,8 @@ describe("seeded guilds", () => {
     expect(bundles.map((bundle) => bundle.current.guild)).toEqual([
       "RACISM FAN CLUB",
       "Fallen Heroes",
-      "Tell No Tales",
       "Citron Meuh",
+      "Tell No Tales",
       "OnIyHands",
       "REIGN",
       "RopePlay",

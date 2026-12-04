@@ -42,7 +42,7 @@ export const WEIGHT_COPY: Record<ComponentKey, { title: string; formula: string 
   numbers: {
     title: "Numbers",
     formula:
-      "Headcount is the sum of member weights, not a raw name count. Depth is the weighted count at 5,500 gearscore or more. Score = 100 × (0.45 × (1 − e^(−weight/12)) + 0.55 × (1 − e^(−depth/10))). A small roster still feels this. Once a guild is already large, about 20 weighted members and about 15 of them at 5,500 or more, another large guild's extra bodies add little. A crowd stuck at 3,500 still adds little depth.",
+      "Headcount is the sum of member weights, not a raw name count. Depth is the weighted count at 5,500 gearscore or more. Score = 100 × (0.45 × (1 − e^(−weight/5.5)) + 0.55 × (1 − e^(−depth/4.5))). A handful of fighters still sits clearly below a full roster. By about 12 weighted members, with a core at 5,500 or more, the guild is already in the large band, so Fallen Heroes having more bodies than Tell No Tales or Citron Meuh is a small edge, not a different tier. Bodies stuck at 3,500 still add little depth.",
   },
   spread: {
     title: "Gear stability",
@@ -62,7 +62,7 @@ export const WEIGHT_COPY: Record<ComponentKey, { title: string; formula: string 
   stability: {
     title: "Stability",
     formula:
-      "The line follows members already known in the first 45% of the guild's own timeline who still carry weight, so a late first sighting does not walk into the median and look like a spike. Once known, a quiet week keeps their last persistent gearscore. A week is used when at least half that cohort is known. A straight line is fitted through those weekly medians. Smoothness falls as the residual wobble grows (250 gearscore of residual wipes it). A flat or rising median is stable. How fast it rises is progression, not stability. A falling median is weak, and a single week that holds more than 55% of the net rise cuts the pace by a fifth. Stability is 55% smoothness and 45% that pace. Fewer than 3 usable weeks sits at 58. Hoppers then cut up to 32 points by their share of the log. Loyal active members at 6,000 gearscore or more add up to 18 points back: they are the part of the roster that holds.",
+      "The line follows members already known in the first 45% of the guild's own timeline who still carry weight, so a late first sighting does not walk into the median and look like a spike. Once known, a quiet week keeps their last persistent gearscore. A week is used when at least half that cohort is known. A straight line is fitted through those weekly medians. Smoothness falls as the residual wobble grows (450 gearscore of residual wipes it). A modest wobble does not separate two active guilds. A flat or rising median is stable. How fast it rises is progression, not stability. A falling median is weak, and a single week that holds more than 55% of the net rise cuts the pace by a fifth. Stability is 55% smoothness and 45% that pace. Fewer than 3 usable weeks sits at 58. Hoppers then cut up to 32 points by their share of the log. Loyal active members at 6,000 gearscore or more add up to 18 points back: they are the part of the roster that holds.",
   },
   land: {
     title: "Land",
@@ -716,7 +716,7 @@ function scoreGuild(
 
   const fighters = presence;
   const depth = pool.filter((m) => m.persistentGear >= 5500).reduce((sum, m) => sum + m.weight, 0);
-  const numbersValue = 100 * (0.45 * (1 - Math.exp(-fighters / 12)) + 0.55 * (1 - Math.exp(-depth / 10)));
+  const numbersValue = 100 * (0.45 * (1 - Math.exp(-fighters / 5.5)) + 0.55 * (1 - Math.exp(-depth / 4.5)));
 
   const span = p50 > 0 ? (p90 - p10) / p50 : 1;
   const cohesion = pool.length ? 0.6 * clamp(p50 > 0 ? p25 / p50 : 0, 0, 1) + 0.4 * clamp(1 - span, 0, 1) : 0;
@@ -764,7 +764,7 @@ function scoreGuild(
     const fit = linreg(medians);
     slope = fit.slope;
     residual = fit.residualStd;
-    const smooth = clamp(1 - residual / 250, 0, 1);
+    const smooth = clamp(1 - residual / 450, 0, 1);
     let pace = slope < 0 ? paceCurve(slope) : 90;
     const deltas: number[] = [];
     for (let i = 1; i < medians.length; i += 1) deltas.push(medians[i] - medians[i - 1]);
