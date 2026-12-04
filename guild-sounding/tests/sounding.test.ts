@@ -1,8 +1,8 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { SEED_DUMPS } from "../src/data/seed";
 import { parsePlayerDbSql } from "../src/lib/parseSql";
 import { persistentSeries, scoreDumps } from "../src/lib/score";
+import type { GuildDump } from "../src/lib/types";
 
 const FIXTURE = `
 -- PlayerDB export: the members of Sample Guild, 2026-12-04 10:00:00
@@ -112,18 +112,70 @@ describe("seeded guilds", () => {
   });
 });
 
-describe("uploaded sql matches the seed shape", () => {
-  it("parses the Tell No Tales export the seed was built from", () => {
-    const path = "/home/ubuntu/.cursor/projects/agent-repos-Wasbeerotb-AA-Costume-Toolkit/uploads/guild-tell-no-tales-2026-12-04_aaca.sql";
-    const text = readFileSync(path, "utf8");
-    const dump = parsePlayerDbSql(text, "guild-tell-no-tales.sql");
-    const seed = SEED_DUMPS.find((item) => item.filename.startsWith("guild-tell-no-tales"));
-    expect(seed).toBeTruthy();
-    if (!seed) return;
-    expect(dump.players).toHaveLength(seed.players.length);
-    expect(dump.gear).toHaveLength(seed.gear.length);
-    expect(dump.pings).toHaveLength(seed.pings.length);
-    expect(dump.homes).toHaveLength(seed.homes.length);
-    expect(dump.players.find((player) => player.name === "Wasbeerotb")?.gearScore).toBe(6663);
+describe("land rules", () => {
+  const dump: GuildDump = {
+    filename: "sale.sql",
+    guild: "Sale Only",
+    exportedAt: "2026-12-04T10:00:00Z",
+    players: [
+      {
+        name: "Holder",
+        family: null,
+        faction: null,
+        side: "West",
+        className: "Darkrunner",
+        gearScore: 6000,
+        firstSeen: "2026-10-01T00:00:00Z",
+        lastSeen: "2026-12-01T00:00:00Z",
+        level: 55,
+        ancestral: 7,
+        land: 8000,
+      },
+      {
+        name: "Alt",
+        family: null,
+        faction: null,
+        side: "West",
+        className: "Ranger",
+        gearScore: 1000,
+        firstSeen: "2026-12-01T00:00:00Z",
+        lastSeen: "2026-12-01T00:00:00Z",
+        level: 1,
+        ancestral: 0,
+        land: 8000,
+      },
+    ],
+    gear: [],
+    pings: [],
+    homes: [
+      {
+        id: 1,
+        name: "Alt",
+        building: "Cottage",
+        size: 8000,
+        region: "Halcyona",
+        forSale: true,
+        salePrice: 1000,
+        newPlayerZone: false,
+        protectedUntil: null,
+      },
+    ],
+  };
+
+  it("does not put sold plots back from the member land total", () => {
+    const [bundle] = scoreDumps([dump]);
+    const direLand = bundle.dire.components.find((part) => part.key === "land")!;
+    expect(direLand.detail.startsWith("0 scored size")).toBe(true);
+    expect(bundle.dire.regions).toHaveLength(0);
+  });
+
+  it("counts land breadth only among combatants", () => {
+    const held = {
+      ...dump,
+      homes: [{ ...dump.homes[0], forSale: false, salePrice: null }],
+    };
+    const [bundle] = scoreDumps([held]);
+    const land = bundle.current.components.find((part) => part.key === "land")!;
+    expect(land.detail).toContain("0 owners");
   });
 });

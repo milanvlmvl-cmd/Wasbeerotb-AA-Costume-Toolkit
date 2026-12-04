@@ -80,6 +80,7 @@ export function App() {
   async function addFiles(files: File[]) {
     const next = [...logs];
     const errors: { filename: string; message: string }[] = [];
+    const revealed = new Set<string>();
     let focus: string | null = null;
     for (const file of files) {
       if (file.size > 2_000_000) {
@@ -93,10 +94,17 @@ export function App() {
         if (index >= 0) next[index] = { filename: file.name, text };
         else next.push({ filename: file.name, text });
         focus = dump.guild;
-        setHidden((current) => current.filter((name) => name !== dump.guild));
+        revealed.add(dump.guild);
       } catch (error) {
         errors.push({ filename: file.name, message: error instanceof Error ? error.message : "Could not parse that file." });
       }
+    }
+    if (revealed.size) {
+      setHidden((current) => {
+        const unhidden = current.filter((name) => !revealed.has(name));
+        saveHidden(unhidden);
+        return unhidden;
+      });
     }
     setLogs(next);
     saveLogs(next);
