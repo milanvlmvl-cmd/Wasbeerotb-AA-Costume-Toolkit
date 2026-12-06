@@ -148,6 +148,7 @@ def _inspect_mesh(path: Path) -> dict:
             "unnormalised": int(((wsum >= 1e-4) & (np.abs(wsum - 1.0) > 1e-2)).sum()),
             "tri_uv": m.rv_uv[m.triangles].astype(np.float64),
             "tri_mat": m.tri_material.astype(np.int64),
+            "tri_pos": m.positions[m.rv_vertex[m.triangles]].astype(np.float64),
         }
     c = CostumeChr.read_file(path)
     pos = c.positions
@@ -179,7 +180,27 @@ def _inspect_mesh(path: Path) -> dict:
         "unnormalised": int(((wsum >= 1e-4) & (np.abs(wsum - 1.0) > 1e-2)).sum()),
         "tri_uv": tri_uv,
         "tri_mat": tri_mat,
+        "tri_pos": np.asarray(pos, dtype=np.float64)[c.indices.reshape(-1, 3)],
     }
+
+
+def open_edge_count(tri_pos: np.ndarray, weld: float = 1e-4) -> int:
+    """Edges used by exactly one triangle after welding corners by position (0 = closed shell).
+
+    Hair Cut volumes should be closed shapes: the web viewer tests hair against a closed volume exactly
+    and falls back to the volume's bounding box when it is open, which cuts more hair than intended."""
+    if len(tri_pos) == 0:
+        return 0
+    keys = np.round(tri_pos.reshape(-1, 3) / weld).astype(np.int64)
+    _, ids = np.unique(keys, axis=0, return_inverse=True)
+    ids = ids.reshape(-1, 3)
+    edges = np.concatenate([ids[:, [0, 1]], ids[:, [1, 2]], ids[:, [2, 0]]])
+    edges = np.sort(edges, axis=1)
+    edges = edges[edges[:, 0] != edges[:, 1]]
+    if len(edges) == 0:
+        return 0
+    _, counts = np.unique(edges, axis=0, return_counts=True)
+    return int((counts == 1).sum())
 
 
 # --- Validator --------------------------------------------------------------------------------------------
@@ -325,6 +346,26 @@ def validate(project: CostumeProject, base_dir: Path | None = None, refs_root: P
                         f"{bad_tris} non-skin triangle(s) ({pct:.1f}%) have UVs in the right-hand reserved skin-atlas zone "
                         "(U>0.75 top / U>0.875 bottom) — game skin textures may bleed onto costume",
                     )
+
+        # Hair Cut volumes (shader Cut) should be closed shapes
+        tri_pos = info.get("tri_pos")
+        if gender in parsed_mtls and tri_pos is not None and len(tri_pos) == len(tri_mat):
+            cut_ids = [i for i, sub in enumerate(parsed_mtls[gender].submaterials) if sub.shader.lower() == "cut"]
+            for cid in cut_ids:
+                sel = tri_pos[tri_mat == cid]
+                if len(sel) == 0:
+                    continue
+                n_open = open_edge_count(sel)
+                if n_open:
+                    report.add(Level.WARNING, "cut_volume_open", prefix,
+                               f"Cut volume (slot {cid}) is not closed ({n_open} open edges): close it so it only "
+                               "clips the hair inside it (the web viewer treats an open Cut volume as its bounding box)")
+
+        # Hair visibility flag (item_assets.detail)
+        if vc.detail not in (0xE000, 0xE800, 0xF000):
+            report.add(Level.WARNING, "detail_custom", prefix,
+                       f"detail=0x{vc.detail:04X} is not one of the presets 0xE000/0xE800/0xF000: "
+                       "the web viewer can only approximate its hair visibility")
 
         # Material slot count check vs template .mtl
         if gender in parsed_mtls:

@@ -143,3 +143,20 @@ def test_known_faults_trigger_all_three_levels(tmp_path):
     rep.save(md_path, js_path)
     assert "BLOCKED" in md_path.read_text()
     assert '"errors"' in js_path.read_text()
+
+
+def _box_tris(lo=0.0, hi=1.0):
+    c = np.array([[x, y, z] for x in (lo, hi) for y in (lo, hi) for z in (lo, hi)], np.float64)
+    faces = [(0, 1, 3), (0, 3, 2), (4, 6, 7), (4, 7, 5), (0, 4, 5), (0, 5, 1),
+             (2, 3, 7), (2, 7, 6), (0, 2, 6), (0, 6, 4), (1, 5, 7), (1, 7, 3)]
+    return c[np.array(faces)]
+
+
+def test_open_edge_count_closed_and_open_cut_volumes():
+    box = _box_tris()
+    assert val.open_edge_count(box) == 0
+    # Unwelded copy (duplicated corners, as split by UV seams) is still closed
+    assert val.open_edge_count(box + 1e-6) == 0
+    # Removing the lid leaves an open shell
+    assert val.open_edge_count(box[:-2]) == 4
+    assert val.open_edge_count(np.zeros((0, 3, 3))) == 0

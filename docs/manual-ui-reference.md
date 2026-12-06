@@ -78,7 +78,7 @@ All tools live in **one unified 5-stage pipeline** (+ a collapsed **Workspace & 
 | Control | What It Does |
 | --- | --- |
 | **Active Variant Heel Height & Floor Plane** | Calibrates `heel_offset_height` for the currently loaded variant (`Auto-Measure Heel` excludes `Cut` volumes) with a live `z = -heel` floor plane. |
-| **Hair / Head Visibility** | Sets `item_assets.detail` (`0xE000` show hair, `0xF000` hide hair under hood/hat, `0xE800` partial hide, or custom hex). |
+| **Hair / Head Visibility** | Sets `item_assets.detail` (`0xE000` show hair, `0xF000` hide hair under hood/hat, `0xE800` partial hide, or custom hex). The web viewer's Studio reads the same values per race (Hair under headwear, `hd=0x…` in share links). Validate warns (`detail_custom`) for custom values, which the viewer can only approximate, and (`cut_volume_open`) for a Cut slot whose mesh is not closed. |
 | **Auto-Fit All Same-Gender Races / Save Active Mesh** | LBS bind-pose retargeting from the active mesh to all other enabled same-gender races (Decision D7), optionally auto-measuring each race's heel height. |
 | **All 12 Race Variants** *(collapsible)* | Status-coded 12-variant list (`Load Variant`, `Batch Save`, custom `LOD1`/`LOD2`/hood/donor overrides, `Transfer from nu_<g> (D7)`), plus `LOD Generation Ratios`. |
 
