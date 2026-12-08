@@ -7,7 +7,9 @@
 from __future__ import annotations
 
 import inspect
+import json
 import shutil
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -358,3 +360,48 @@ def package_aaclassic_folder(release: ReleaseBuild, dest_dir: str | Path) -> Pat
     shutil.copy2(release.out_dir / "report.md", dest / "report.md")
     shutil.copy2(release.out_dir / "report.json", dest / "report.json")
     return dest
+
+
+def stage_web_sfx_zip(
+    zip_path: str | Path,
+    pak_root: Path,
+    variant_prefix: str,
+    code: str,
+    registry: dict[str, Path],
+) -> bool:
+    """Stage .cdf and sfx/game/** files from a web-viewer baked ZIP whose manifest has hasSfx=true.
+
+    Returns True if SFX assets (including .cdf) were staged, False otherwise.
+    When True, callers should pass `use_cdf=True` (or `sfx_variants`) to `db12.build_rows()`
+    so `item_assets.path` points to the `.cdf` instead of `.chr`.
+    """
+    zp = Path(zip_path)
+    if not zp.is_file():
+        return False
+    with zipfile.ZipFile(zp, "r") as zf:
+        names = zf.namelist()
+        manifest_name = next((n for n in names if n == "manifest.json" or n.endswith("/manifest.json")), None)
+        if not manifest_name:
+            return False
+        manifest = json.loads(zf.read(manifest_name).decode("utf-8"))
+        if not manifest.get("hasSfx"):
+            return False
+        sfx_info = manifest.get("sfx") or {}
+        cdf_name = sfx_info.get("cdfFile") or manifest.get("assetEntryFile")
+        prefix = manifest_name[: -len("manifest.json")]
+        vdir = extras.variant_dir(variant_prefix, code)
+        staged = False
+        if cdf_name:
+            cdf_entry = prefix + cdf_name
+            if cdf_entry in names:
+                _write_pak_file(pak_root, f"{vdir}/{variant_prefix}_{code}.cdf", zf.read(cdf_entry), registry)
+                staged = True
+        sfx_prefix = prefix + "sfx/"
+        for entry in names:
+            if not entry.startswith(sfx_prefix) or entry.endswith("/"):
+                continue
+            rel_pak = entry[len(sfx_prefix):].lstrip("/")
+            if rel_pak.startswith("game/"):
+                _write_pak_file(pak_root, rel_pak, zf.read(entry), registry)
+                staged = True
+        return staged
