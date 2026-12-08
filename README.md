@@ -12,7 +12,7 @@ AA Costume Maker is a Blender add-on and Python CLI toolchain for creating and m
 | [UI Reference Manual](docs/manual-ui-reference.md) | Artists & Testers | Button-by-button reference for every panel, field, toggle, and operator in the **AA Costume** N-panel |
 | [Guide: Retexturing & Modifying Existing Costumes](docs/guide-retexture-and-modify.md) | Artists | Step-by-step walkthrough starting from the 212-costume Donor Browser |
 | [Beginner's Guide: Making a Costume from Scratch](docs/guide-from-scratch.md) | Beginners & 3D Artists | End-to-end guide from planning and modeling to rigging, auto-fit, and release |
-| [Install on Windows](docs/install-windows.md) | Windows Users | Precompiled bundle & from-source setup, Blender add-on install, `aacm.local.json` |
+| [Install on Windows](docs/install-windows.md) | Windows Users | Setup program that copies the AAClassic `game_pak`, extracts assets from that copy, and enables the Blender add-on |
 | [Install on Linux](docs/install-linux.md) | Linux Users | Precompiled bundle & from-source setup, Blender add-on install, 1.2 local server notes |
 | [Install on macOS](docs/install-macos.md) | macOS Users | Precompiled bundle & from-source setup, Gatekeeper note, Apple Silicon vs Intel |
 | [Technical Documentation](docs/technical.md) | Developers & Maintainers | Architecture, D1–D11, `.chr`/DDS/`.mtl`/DB formats, `costume.json` schema, CLI reference |

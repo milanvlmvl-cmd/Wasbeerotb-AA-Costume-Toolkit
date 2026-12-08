@@ -50,22 +50,72 @@ def find_aacm_executable(configured: str = "") -> str:
     return "aacm"
 
 
+def _preference_executable() -> str:
+    """Blender add-on preference, when this module is running inside Blender."""
+    try:
+        import bpy
+    except Exception:
+        return ""
+    try:
+        addon = bpy.context.preferences.addons.get("aa_costume_maker")
+    except Exception:
+        return ""
+    if addon is None:
+        return ""
+    return getattr(addon.preferences, "aacm_executable", "") or ""
+
+
+def resolve_executable(configured: str = "") -> str:
+    """Preference (when called from Blender) wins over a blank path, then the usual search."""
+    chosen = configured.strip() if configured else ""
+    if not chosen:
+        chosen = _preference_executable()
+    return find_aacm_executable(chosen)
+
+
 def find_tool_root(configured_exe: str = "", configured_refs: str = "") -> Path:
-    """Locate the directory containing `aacm.local.json` and/or repo files (works for zip installs)."""
-    if (DEFAULT_REPO_ROOT / "pyproject.toml").is_file() or (DEFAULT_REPO_ROOT / "src" / "aacm").is_dir():
-        return DEFAULT_REPO_ROOT
-    exe_str = find_aacm_executable(configured_exe)
-    exe = Path(exe_str)
-    if exe.is_file():
+    """Locate the directory containing `aacm.local.json` and/or repo files.
+
+    An installed `aacm.exe` (the Windows setup lays it next to `aacm.local.json`)
+    wins over a developer checkout, so the add-on reads the copied game_pak.
+    """
+    exe_str = find_aacm_executable(configured_exe) if configured_exe else ""
+    exe = Path(exe_str) if exe_str else None
+    if exe is not None and exe.is_file():
         resolved = exe.resolve()
         if resolved.parent.name in ("bin", "Scripts") and resolved.parent.parent.name.startswith("."):
-            return resolved.parent.parent.parent
-        return resolved.parent
+            candidate = resolved.parent.parent.parent
+        else:
+            candidate = resolved.parent
+        marker = (
+            (candidate / "aacm.local.json").is_file()
+            or (candidate / "paktool.exe").is_file()
+            or (candidate / "paktool").is_file()
+        )
+        if marker:
+            return candidate
+        try:
+            resolved.relative_to(DEFAULT_REPO_ROOT.resolve())
+        except ValueError:
+            return candidate
+        if (DEFAULT_REPO_ROOT / "pyproject.toml").is_file() or (DEFAULT_REPO_ROOT / "src" / "aacm").is_dir():
+            return DEFAULT_REPO_ROOT
+        return candidate
+    if (DEFAULT_REPO_ROOT / "pyproject.toml").is_file() or (DEFAULT_REPO_ROOT / "src" / "aacm").is_dir():
+        return DEFAULT_REPO_ROOT
     if configured_refs:
         refs_p = Path(configured_refs).expanduser()
         if refs_p.is_dir():
             return refs_p.resolve().parent
     return DEFAULT_REPO_ROOT
+
+
+def publish_runtime_env(configured_exe: str = "") -> None:
+    """Point in-process `aacm` imports at the install folder's `aacm.local.json`."""
+    exe = resolve_executable(configured_exe)
+    cfg_path = find_local_config_path(exe if exe and Path(exe).is_file() else configured_exe)
+    if cfg_path.is_file():
+        os.environ.setdefault("AACM_CONFIG", str(cfg_path))
 
 
 def find_local_config_path(configured_exe: str = "", configured_refs: str = "") -> Path:
@@ -112,6 +162,7 @@ def find_refs_dir(configured: str = "", configured_exe: str = "") -> Path:
 
 def ensure_aacm_importable(configured_exe: str = "") -> None:
     """Ensure `aacm` is importable inside Blender (repo `src/`, `_bundled/`, or venv `site-packages`)."""
+    publish_runtime_env(configured_exe)
     if importlib.util.find_spec("aacm") is not None:
         return
 
@@ -125,7 +176,7 @@ def ensure_aacm_importable(configured_exe: str = "") -> None:
         sys.path.insert(0, str(bundled))
         return
 
-    exe = Path(find_aacm_executable(configured_exe))
+    exe = Path(resolve_executable(configured_exe))
     if exe.is_file() and exe.parent.name in ("bin", "Scripts"):
         venv_root = exe.parent.parent
         candidates: list[Path] = []
@@ -143,9 +194,18 @@ def ensure_aacm_importable(configured_exe: str = "") -> None:
 
 def _subprocess_env(executable: str = "") -> dict[str, str]:
     env = os.environ.copy()
-    cfg_path = find_local_config_path(executable)
+    exe = resolve_executable(executable)
+    cfg_path = find_local_config_path(exe if exe and Path(exe).is_file() else executable)
     if cfg_path.is_file() and not env.get("AACM_CONFIG"):
         env["AACM_CONFIG"] = str(cfg_path)
+    if cfg_path.is_file() and not env.get("AACM_PAKTOOL"):
+        try:
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
+        paktool = data.get("paktool") if isinstance(data, dict) else ""
+        if paktool:
+            env["AACM_PAKTOOL"] = str(paktool)
     return env
 
 
@@ -158,8 +218,8 @@ def run_aacm(
     cwd: Path | None = None,
 ) -> CliResult:
     """Run `aacm <args...>` as a subprocess and optionally parse JSON from stdout."""
-    exe = find_aacm_executable(executable)
-    work_dir = cwd if cwd else find_tool_root(executable)
+    exe = resolve_executable(executable)
+    work_dir = cwd if cwd else find_tool_root(exe if Path(exe).is_file() else executable)
     proc = subprocess.run(
         [exe, *args],
         capture_output=True,
@@ -184,8 +244,8 @@ def spawn_aacm(
     cwd: Path | None = None,
 ) -> subprocess.Popen:
     """Launch `aacm <args...>` non-blockingly for modal/background progress."""
-    exe = find_aacm_executable(executable)
-    work_dir = cwd if cwd else find_tool_root(executable)
+    exe = resolve_executable(executable)
+    work_dir = cwd if cwd else find_tool_root(exe if Path(exe).is_file() else executable)
     return subprocess.Popen(
         [exe, *args],
         stdout=subprocess.PIPE,

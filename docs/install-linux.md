@@ -79,7 +79,7 @@ This guide covers both the **precompiled release** and **from-source** installat
 
 2. **Obtain or build `paktool`:**
    - **From release:** Copy the precompiled Linux `paktool` binary to `tools/paktool/bin/Release/paktool` and run `chmod +x tools/paktool/bin/Release/paktool`.
-   - **From source:** Requires the sibling `AAEmu.Commons` project referenced in `tools/paktool/paktool.csproj` and .NET 10 SDK:
+   - **From source:** Requires the .NET 10 SDK (`tools/paktool/Vendor` already contains the AAPak sources):
      ```bash
      dotnet publish tools/paktool/paktool.csproj -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -o tools/paktool/bin/Release
      ```
