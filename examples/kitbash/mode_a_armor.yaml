@@ -1,0 +1,36 @@
+costume_code: "sk_plate_mix"
+name: "Mode A armor kitbash"
+description: "Slot 31 costume built from single-bodypart armor pieces."
+target_client: "1.2"
+genders:
+  - "f"
+  - "m"
+mode: "A"
+parts:
+  - id: "chest"
+    source_type: "armor_part"
+    asset: "parts/ar/metal/plate.cdf"
+    slot: "ar"
+    layer_order: 20
+    selector: "all"
+    texel_density_scale: 1.2
+  - id: "pants"
+    source_type: "armor_part"
+    asset: "parts/pt/cloth/pants.cdf"
+    slot: "pt"
+    selector: "all"
+  - id: "boots"
+    source_type: "armor_part"
+    asset: "parts/bo/leather/boots.cdf"
+    slot: "bo"
+    selector: "all"
+metadata:
+  heel_source: "boots"
+  detail_source: null
+  item_id: 9000100
+  armor_asset_id: 9000101
+  icon_id_f: 9000102
+  icon_id_m: 9000103
+  item_asset_id_start: 9000104
+  heel_offset_height: 0.035
+  detail_fallback: 57344

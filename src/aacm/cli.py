@@ -159,6 +159,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--refs", type=Path, help="reference library folder")
     p.add_argument("--json", action="store_true", dest="as_json", help="emit JSON output")
 
+    # --- bake (portable aa-kitbash wrapper) ---
+    bk = sub.add_parser(
+        "bake",
+        add_help=False,
+        help="bake modular armor/cape/costume mashups via aa-kitbash",
+    )
+    bk.add_argument("bake_args", nargs=argparse.REMAINDER)
+
     return parser
 
 
@@ -734,7 +742,26 @@ def cmd_donors(args: argparse.Namespace) -> int:
     return 1
 
 
+def cmd_bake(args: argparse.Namespace) -> int:
+    return _run_kitbash(args.bake_args)
+
+
+def _run_kitbash(bake_args: list[str]) -> int:
+    try:
+        from aa_kitbash.cli import main as kitbash_main
+    except ImportError as exc:
+        print(
+            f"aa_kitbash is not installed ({exc}); install aa-kitbash-baker or run `python -m aa_kitbash`",
+            file=sys.stderr,
+        )
+        return 2
+    return kitbash_main(bake_args)
+
+
 def main(argv: list[str] | None = None) -> int:
+    raw = sys.argv[1:] if argv is None else list(argv)
+    if raw and raw[0] == "bake":
+        return _run_kitbash(raw[1:])
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command is None:
@@ -755,6 +782,7 @@ def main(argv: list[str] | None = None) -> int:
         "pak-status": cmd_pak_status,
         "next-id": cmd_next_id,
         "donors": cmd_donors,
+        "bake": cmd_bake,
     }
     fn = dispatch.get(args.command)
     return fn(args) if fn else 0

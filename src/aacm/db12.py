@@ -41,7 +41,13 @@ def _check_id(name: str, value: int) -> None:
         raise ValueError(f"{name}={value} must be >= {MIN_CUSTOM_ID} (decision D11)")
 
 
-def build_rows(project: CostumeProject, target: str = "1.2") -> dict[str, list[dict[str, Any]]]:
+def build_rows(
+    project: CostumeProject,
+    target: str = "1.2",
+    *,
+    use_cdf: bool = False,
+    sfx_variants: set[str] | None = None,
+) -> dict[str, list[dict[str, Any]]]:
     """Build exact 1.2-schema row dicts for all 7 tables from a CostumeProject."""
     t = targets.get_target(target)
     ids = project.ids
@@ -68,7 +74,8 @@ def build_rows(project: CostumeProject, target: str = "1.2") -> dict[str, list[d
         vc = project.variants.get(v.prefix)
         if vc is None or not vc.enabled:
             continue
-        chr_rel = f"{v.folder[5:]}/costume/{v.prefix}_{code}/{v.prefix}_{code}.chr"
+        ext = "cdf" if (use_cdf or (sfx_variants is not None and v.prefix in sfx_variants)) else "chr"
+        chr_rel = f"{v.folder[5:]}/costume/{v.prefix}_{code}/{v.prefix}_{code}.{ext}"
         item_assets.append({
             "id": asset_id,
             "model_id": MODEL_IDS[v.prefix],
